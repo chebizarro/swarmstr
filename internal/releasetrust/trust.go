@@ -95,7 +95,8 @@ var (
 	devicePattern = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 )
 
-func validTag(tag string) bool {
+// ValidTag reports whether tag is a supported release version.
+func ValidTag(tag string) bool {
 	return len("metiq-desktop--1.aarch64.rpm")+len(tag)-1 <= 255 && tagPattern.MatchString(tag)
 }
 
@@ -173,7 +174,7 @@ func decode(raw []byte, tag, commit string) (Manifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, err
 	}
-	if m.Schema != 1 || !validTag(m.Tag) || m.Tag != tag || !commitPattern.MatchString(m.Commit) || (commit != "" && m.Commit != commit) || len(m.Artifacts) == 0 {
+	if m.Schema != 1 || !ValidTag(m.Tag) || m.Tag != tag || !commitPattern.MatchString(m.Commit) || (commit != "" && m.Commit != commit) || len(m.Artifacts) == 0 {
 		return Manifest{}, errors.New("unexpected manifest schema, tag, commit or empty artifact list")
 	}
 	seen := map[string]bool{}
@@ -243,9 +244,21 @@ func (m Manifest) CheckLocalRollback(installed, retainedTag string) error {
 }
 
 func (m Manifest) checkVersion(installed string, rollback bool) error {
-	candidate, base := tagPattern.FindStringSubmatch(m.Tag), tagPattern.FindStringSubmatch(installed)
+	compare, err := CompareTags(m.Tag, installed)
+	if err != nil {
+		return err
+	}
+	if (!rollback && compare < 0) || (rollback && compare >= 0) {
+		return errors.New("release version rejected by downgrade/rollback policy")
+	}
+	return nil
+}
+
+// CompareTags compares release versions without granting install authority.
+func CompareTags(left, right string) (int, error) {
+	candidate, base := tagPattern.FindStringSubmatch(left), tagPattern.FindStringSubmatch(right)
 	if candidate == nil || base == nil {
-		return errors.New("unknown release version")
+		return 0, errors.New("unknown release version")
 	}
 	compare := 0
 	for _, idx := range []int{1, 2, 3, 5, 6} {
@@ -267,8 +280,5 @@ func (m Manifest) checkVersion(installed string, rollback bool) error {
 			break
 		}
 	}
-	if (!rollback && compare < 0) || (rollback && compare >= 0) {
-		return errors.New("release version rejected by downgrade/rollback policy")
-	}
-	return nil
+	return compare, nil
 }

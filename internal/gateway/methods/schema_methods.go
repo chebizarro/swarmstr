@@ -554,6 +554,8 @@ const (
 	// Web UI command catalog (internal/webui) advertised to clients.
 	MethodCommandsList = "commands.list"
 
+	MethodUpdateHold = "update.hold"
+
 	// update.status — self-update status (current version + available update).
 	// Read-only view over the real update.Checker (never forces a network
 	// fetch); reports the cached release check when one exists.

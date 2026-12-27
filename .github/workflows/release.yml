@@ -139,6 +139,10 @@ jobs:
             dist/release/ci/assets/*.deb
           if-no-files-found: error
 
+  installer-e2e:
+    needs: release-tests
+    uses: ./.github/workflows/install-smoke.yml
+
   # Keep separate results so a Darwin cancellation cannot mask a required build failure.
   release-build-darwin-amd64:
     needs: release-tests
@@ -211,7 +215,7 @@ jobs:
           if-no-files-found: error
 
   release-sign:
-    needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm]
+    needs: [release-tests, installer-e2e, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm]
     if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
     environment: release-signing
     runs-on: ${{ matrix.target == 'darwin-amd64' && 'macos-15-intel' || matrix.target == 'darwin-arm64' && 'macos-15' || 'ubuntu-24.04' }}

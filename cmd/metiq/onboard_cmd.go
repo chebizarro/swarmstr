@@ -24,6 +24,7 @@ import (
 
 	"metiq/internal/config"
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/installlayout"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/pkg/metiqclient"
 )
@@ -460,20 +461,24 @@ func offerDaemonService(p *prompter, o onboardOptions) error {
 	// bootstrap (no identity, no gateway), and install refuses to change a
 	// running registration, so stop it first. Stop is a no-op when the service
 	// is not installed or not running.
-	if err := runDaemon([]string{"--service", "stop"}); err != nil {
+	mode := "--service"
+	if runtime.GOOS == "windows" {
+		mode = "--user-task"
+	}
+	if err := runDaemon([]string{mode, "stop"}); err != nil {
 		return fmt.Errorf("stop existing daemon service: %w", err)
 	}
-	args := []string{"install", "--autostart", "--bootstrap", o.bootstrap, "--config", o.config}
+	args := []string{mode, "install", "--autostart", "--bootstrap", o.bootstrap, "--config", o.config}
 	if o.metiqd != "" {
 		args = append(args, "--bin", o.metiqd)
 	}
 	if err := runDaemon(args); err != nil {
 		return fmt.Errorf("install daemon service: %w", err)
 	}
-	if err := runDaemon([]string{"--service", "start"}); err != nil {
+	if err := runDaemon([]string{mode, "start"}); err != nil {
 		return fmt.Errorf("start daemon service: %w", err)
 	}
-	fmt.Fprintln(p.out, "✓ metiqd service installed, started, and set to start at login. Check it with: metiq daemon --service status")
+	fmt.Fprintf(p.out, "✓ metiqd service installed, started, and set to start at login. Check it with: metiq daemon %s status\n", mode)
 	return nil
 }
 
@@ -560,6 +565,14 @@ func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needTo
 	}
 	if err := os.MkdirAll(filepath.Dir(bootstrap), 0o700); err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "windows" {
+		// Reaping the signed generation directly also reaps the first-run
+		// daemon when onboarding is cancelled.
+		bin, err = installlayout.ResolveLauncher(bin)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cmd := exec.Command(bin, "--bootstrap", bootstrap, "--config", cfg,
 		"--gateway-ws-addr", addr, "--gateway-ws-token", gatewayToken)

@@ -165,6 +165,8 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "acp.register", "acp.unregister", "acp.dispatch", "acp.pipeline":
 		return true
+	case "update.hold":
+		return true
 	case "sandbox.run", "wizard.start", "wizard.next", "wizard.cancel", "update.run", "set-heartbeats", "send", "hooks.enable", "hooks.disable":
 		return true
 	default:

@@ -14,9 +14,9 @@
     "openclaw_defined_count": 589,
     "openclaw_method_count": 562,
     "hidden_method_count": 27,
-    "implemented": 358,
+    "implemented": 359,
     "partial": 0,
-    "missing": 204,
+    "missing": 203,
     "triage_category_counts": {
       "accepted-deviation": 49,
       "defer": 1,
@@ -3098,8 +3098,9 @@
     },
     {
       "method": "update.hold",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "update.hold",
+      "notes": "Gateway administrator sets a persisted per-OS-user hold on verified CLI and macOS helper updates. This is a boolean assignment, not a release install request.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"

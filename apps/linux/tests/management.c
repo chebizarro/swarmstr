@@ -283,9 +283,35 @@ static void projections(void)
     g_assert_nonnull(strstr(app_string(json_array_get(rows, 0), "text"), "Configure the daemon"));
 }
 
+static void installer_version_skew(void)
+{
+    MetiqDesktopFeatureRule rule = *management_feature(MANAGEMENT_HEALTH);
+    rule.minimum_daemon_build = "v1.0.0";
+    Fixture fixture = {0};
+    AppController *app = app_controller_new_fake(deny, &fixture, changed, NULL);
+    g_autoptr(json_t) grant = hello(rule, NULL, TRUE), params = json_object();
+    json_t *server = json_object_get(grant, "server");
+    json_object_set_new(server, "version", json_string("v0.9.0"));
+    app_controller_fake_ready(app, 1, grant);
+    guint before = fixture.sent;
+    app_surface_call(app, &rule, management_method(MANAGEMENT_HEALTH), params, completed, &fixture);
+    g_assert_cmpint(fixture.status, ==, SURFACE_UNAVAILABLE);
+    g_assert_cmpuint(fixture.sent, ==, before);
+    g_autoptr(json_t) newer = hello(rule, NULL, TRUE);
+    json_object_set_new(json_object_get(newer, "server"), "version", json_string("v1.1.0"));
+    app_controller_fake_ready(app, 2, newer);
+    before = fixture.sent;
+    app_surface_call(app, &rule, management_method(MANAGEMENT_HEALTH), params, completed, &fixture);
+    g_assert_cmpint(fixture.status, ==, SURFACE_DENIED);
+    g_assert_cmpuint(fixture.sent, ==, before + 1);
+    app_controller_quit(app);
+    app_controller_free(app);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/management/InstallerVersionSkew", installer_version_skew);
     g_test_add_func("/management/G7FeatureMatrix", g7_feature_matrix);
     g_test_add_func("/management/NotificationRouteReadGate", notification_route_matrix);
     g_test_add_data_func("/management/routines", GUINT_TO_POINTER(MANAGEMENT_JOBS), matrix);

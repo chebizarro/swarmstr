@@ -4,6 +4,29 @@ import Testing
 @testable import MetiqKit
 
 struct ManagementSurfacesTests {
+    @MainActor @Test func installerVersionSkew() async throws {
+        let rpc = OverviewData.health
+        let rule = try #require(DesktopContract.features[rpc.feature])
+        func grant(_ version: String) throws -> GatewayGrant {
+            let hello: [String: Any] = [
+                "type": "hello-ok", "protocol": 4, "server": ["connId": "skew", "version": version],
+                "auth": ["role": "operator", "scopes": rule.allScopes],
+                "features": ["methods": rule.methods.map(\.rawValue), "events": rule.events.map(\.rawValue),
+                             "methodDescriptors": rule.methods.map { ["name": $0.rawValue, "scope": DesktopContract.methods[$0]?.scope ?? ""] }],
+            ]
+            return try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: JSONSerialization.data(withJSONObject: hello)))
+        }
+        var dispatched = false
+        let older = try grant("v0.9.0")
+        await #expect(throws: GatewayFailure.unsupported) {
+            try await rpc.call(grant: older, minimum: "v1.0.0") { _, _ in dispatched = true; return .null }
+        }
+        #expect(!dispatched)
+        let newer = try grant("v1.1.0")
+        _ = try await rpc.call(grant: newer, minimum: "v1.0.0") { _, _ in dispatched = true; return .null }
+        #expect(dispatched)
+    }
+
     // Phase-7 bindings; expand the method cases from the generated contract.
     @MainActor @Test(arguments: [
         DesktopContract.Feature.feature_typed_settings_read, .feature_typed_settings_edit, .feature_credentials, .feature_deferred_restart,

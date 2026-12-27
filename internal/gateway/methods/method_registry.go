@@ -502,6 +502,7 @@ var adminDispatchRegistry = []struct {
 		MethodSystemInfo,
 		MethodDiagnosticsStability,
 		MethodCommandsList,
+		MethodUpdateHold,
 		MethodUpdateStatus,
 		MethodAuditList,
 		MethodAuditActivityList,

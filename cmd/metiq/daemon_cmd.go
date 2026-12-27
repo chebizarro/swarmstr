@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"metiq/internal/daemonservice"
+	"metiq/internal/installlayout"
 )
 
 // ─── daemon ───────────────────────────────────────────────────────────────────
@@ -153,6 +154,14 @@ func daemonStart(out io.Writer, bin, pidFile, logFile, bootstrapPath string, ext
 	metiqd, err := resolveDaemonBin(bin)
 	if err != nil {
 		return fmt.Errorf("cannot find metiqd binary: %w\nSet --bin or ensure metiqd is on PATH", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// Track the real daemon PID, not the stable dispatch process.
+		metiqd, err = installlayout.ResolveLauncher(metiqd)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Ensure log dir exists.

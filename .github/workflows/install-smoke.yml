@@ -1,129 +1,76 @@
 name: Install Smoke
 
 on:
-  push:
-    branches:
-      - master
+  pull_request:
     paths:
-      - "scripts/install.sh"
-      - "scripts/test-install-sh-local.sh"
+      - "scripts/install.*"
+      - "apps/**"
       - "scripts/release/**"
+      - "scripts/test-install-sh-local.sh"
+      - "internal/installer/**"
+      - "internal/installlayout/**"
       - "internal/releasetrust/**"
-      - "cmd/metiq/onboard_cmd.go"
-      - "scripts/docker/install-sh-smoke/**"
-      - "scripts/docker/install-sh-nonroot/**"
-      - "scripts/docker/install-sh-common/**"
+      - "internal/daemonservice/**"
+      - "cmd/metiq/**"
       - ".github/workflows/install-smoke.yml"
+  push:
+    branches: [master, feature/desktop-app]
   workflow_dispatch:
-    inputs:
-      skip_binary_build:
-        description: "Skip building binary (use latest release)"
-        type: boolean
-        default: false
+  workflow_call:
 
 concurrency:
   group: install-smoke-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  install-smoke:
-    name: Install script smoke test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+  installer-e2e:
+    name: installer-e2e (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: darwin-amd64, runner: macos-15-intel }
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: windows-amd64, runner: windows-2025 }
+          - { target: windows-arm64, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-
-      - name: Build metiqd (linux/amd64)
-        run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-            -trimpath \
-            -ldflags="-s -w -X main.version=smoke-test -X main.commit=${{ github.sha }}" \
-            -o /tmp/metiqd-linux-amd64 \
-            ./cmd/metiqd
-
-      - name: Smoke-test install.sh (dry-run mode)
-        run: |
-          DRY_RUN=1 bash scripts/install.sh
-          echo "install.sh dry-run passed"
-
-      - name: Install from a local signed release fixture (verification, downgrade, archive safety, onboarding handoff)
-        run: bash scripts/test-install-sh-local.sh
-
-      - name: Install native desktop fixture on Ubuntu 24.04
-        run: |
-          docker run --rm \
-            -v "$PWD:/opt/src:ro" \
-            ubuntu:24.04 bash /opt/src/scripts/docker/install-sh-smoke/desktop.sh /opt/src/scripts/install.sh /opt/src
-
-      - name: Validate install.sh syntax (shellcheck)
-        run: |
-          if command -v shellcheck &>/dev/null; then
-            shellcheck -S warning scripts/install.sh scripts/test-install-sh-local.sh scripts/docker/install-sh-smoke/desktop.sh
-          else
-            bash -n scripts/install.sh
-            echo "shellcheck not available; used bash -n for syntax check"
-          fi
-
-      - name: Build smoke Docker image
-        run: |
-          docker build \
-            -f scripts/docker/install-sh-smoke/Dockerfile \
-            -t metiq-install-smoke \
-            scripts/docker/
-
-      - name: Run smoke test container
-        run: |
-          # Test this commit's installer, not whatever is published.
-          docker run --rm \
-            -v /tmp/metiqd-linux-amd64:/usr/local/bin/metiqd:ro \
-            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
-            -e METIQ_INSTALL_URL=file:///opt/install.sh \
-            -e METIQ_INSTALL_SKIP_DOWNLOAD=1 \
-            metiq-install-smoke
-
-  install-smoke-nonroot:
-    name: Install script (non-root) smoke test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-python@v5
         with:
-          go-version-file: go.mod
-
-      - name: Build metiqd (linux/amd64)
+          python-version: '3.12'
+      - name: Version transaction, rollback, service and trust tests
+        run: go test -v ./internal/installer ./internal/daemonservice ./internal/releasetrust
+      - name: Install from a local HTTPS fixture and exercise the updater
+        run: python -B scripts/release/installer-e2e.py
+      - name: D10 GTK app/daemon skew
+        if: runner.os == 'Linux'
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-            -trimpath \
-            -ldflags="-s -w -X main.version=smoke-test -X main.commit=${{ github.sha }}" \
-            -o /tmp/metiqd-linux-amd64 \
-            ./cmd/metiqd
-
-      - name: Build nonroot smoke Docker image
-        run: |
-          docker build \
-            -f scripts/docker/install-sh-nonroot/Dockerfile \
-            -t metiq-install-smoke-nonroot \
-            scripts/docker/
-
-      - name: Run nonroot smoke test container
-        run: |
-          # No release is published yet, so install the locally built binary;
-          # the real download path is covered by test-install-sh-local.sh.
-          docker run --rm \
-            -v /tmp/metiqd-linux-amd64:/tmp/metiqd-linux-amd64:ro \
-            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
-            -e METIQ_INSTALL_URL=file:///opt/install.sh \
-            -e METIQ_INSTALL_SKIP_DOWNLOAD=1 \
-            metiq-install-smoke-nonroot
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build tcl libgtk-4-dev libadwaita-1-dev \
+            libvte-2.91-gtk4-dev libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev \
+            libsecret-1-dev libsqlcipher-dev libportal-dev libqrencode-dev libzbar-dev libssl-dev
+          meson setup "$RUNNER_TEMP/metiq-skew" apps/linux -Ddesktop=enabled \
+            -Drelay_chat=disabled -Dweb_component=disabled -Dtalk_audio=disabled -Dwake_word=disabled
+          meson compile -C "$RUNNER_TEMP/metiq-skew" metiq-management-test
+          "$RUNNER_TEMP/metiq-skew/src/app/metiq-management-test" -p /management/InstallerVersionSkew
+      - name: D10 Swift app/daemon skew
+        if: runner.os == 'macOS'
+        working-directory: apps/macos
+        run: swift test --build-system native --filter installerVersionSkew --scratch-path "$RUNNER_TEMP/metiq-skew"
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '9.0.x'
+      - name: D10 Windows app/daemon skew
+        if: runner.os == 'Windows'
+        run: dotnet test apps/windows/Metiq.Tests -c Release --filter FullyQualifiedName~InstallerVersionSkew

@@ -159,11 +159,19 @@ func removeDescriptor(path string, previous []byte) error {
 // metiqd (including the default session store).
 func StateDir(home string) string { return filepath.Join(home, ".metiq") }
 
+var ErrUserTaskHome = errors.New("user task requires the current Windows profile home")
+
 var ErrStateInUse = errors.New("metiq daemon state is already in use")
 
 // LockState holds an OS-managed lock for the lifetime of a daemon. Leave the
 // file in place: unlinking a lock file would let a second inode be locked.
 func LockState(dir string) (func(), error) { return lock(dir, "daemon.lock") }
+
+// LockInstall serializes mutations to one install prefix.
+func LockInstall(dir string) (func(), error) { return lock(dir, "install.lock") }
+
+// LockUpdatePolicy serializes hold changes with install activation.
+func LockUpdatePolicy(dir string) (func(), error) { return lock(dir, "update.lock") }
 
 func lock(dir, name string) (func(), error) {
 	if !filepath.IsAbs(dir) {

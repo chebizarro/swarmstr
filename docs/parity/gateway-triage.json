@@ -269,6 +269,7 @@
     "push.web.preferences.set": "Intentional browser-push divergence: Metiq notifications flow through Nostr and channel events.",
     "sessions.github.publish": "Intentional git-forge divergence: Metiq has no GitHub publication lifecycle.",
     "sessions.goal.clear": "Implemented by swarmstr-s2td with durable session metadata, bounded idempotency receipts, identity fences, and an atomic clear transition.",
+    "update.hold": "Gateway administrator sets a persisted per-OS-user hold on verified CLI and macOS helper updates. This is a boolean assignment, not a release install request.",
     "sessions.goal.update": "Implemented by swarmstr-s2td with durable lifecycle state, bounded idempotency receipts, identity fences, and exactly-once resume dispatch; first edit creates the Metiq goal because there is no separate chat goal-start RPC.",
     "sessions.usage": "Implemented by swarmstr-ks3v from durable per-turn transcript usage; cost/model/context-weight fields are not fabricated.",
     "sessions.usage.logs": "Implemented by swarmstr-ks3v as a bounded durable terminal-turn log projection.",

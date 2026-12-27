@@ -38,8 +38,33 @@ final class ServiceController {
     }
 
     static let local = ServiceController(
-        helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/metiq"),
-        verify: { HelperTrust.trusted($0) })
+        helper: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/metiq"),
+        verify: { HelperTrust.trusted($0.resolvingSymlinksInPath()) })
+
+    private var preparingHelpers: Task<Bool, Never>?
+
+    // Bundling the helpers does not register or start a daemon. The installer
+    // only restarts a service that was already running from this prefix.
+    func prepareBundledHelpers() {
+        guard preparingHelpers == nil else { return }
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/metiq")
+        preparingHelpers = Task.detached {
+            guard HelperTrust.trusted(helper) && HelperTrust.trusted(helper.deletingLastPathComponent().appendingPathComponent("metiqd")) else { return false }
+            let child = Process()
+            child.executableURL = helper
+            child.arguments = ["self-install"]
+            child.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
+            child.standardInput = FileHandle.nullDevice
+            child.standardOutput = FileHandle.nullDevice
+            child.standardError = FileHandle.nullDevice
+            return await withCheckedContinuation { continuation in
+                child.terminationHandler = { child in
+                    continuation.resume(returning: child.terminationReason == .exit && child.terminationStatus == 0)
+                }
+                do { try child.run() } catch { continuation.resume(returning: false) }
+            }
+        }
+    }
 
     private let helper: URL
     private let verify: @Sendable (URL) -> Bool
@@ -59,6 +84,11 @@ final class ServiceController {
         guard operation == .status || !needsStatus else { return .unknown }
         busy = true
         defer { busy = false }
+        if let preparingHelpers, !(await preparingHelpers.value) {
+            // An existing verified generation remains usable after a failed
+            // replacement. Never fall back to an unverified PATH helper.
+            guard verify(helper) else { return .untrusted }
+        }
         let helper = self.helper, verify = self.verify
         var result = await Task.detached {
             Self.invoke(helper, operation, autostart: autostart, verify: verify)

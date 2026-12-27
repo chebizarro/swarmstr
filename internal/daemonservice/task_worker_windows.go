@@ -11,6 +11,8 @@ import (
 	"time"
 	"unsafe"
 
+	"metiq/internal/installlayout"
+
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 )
@@ -120,13 +122,16 @@ func readStop(conn net.Conn) bool {
 }
 
 type userTaskProcess struct {
-	pipe, process windows.Handle
-	pid           uint32
+	pipe, process, launcher windows.Handle
+	pid                     uint32
 }
 
 func (p *userTaskProcess) close() {
 	_ = windows.CloseHandle(p.pipe)
 	_ = windows.CloseHandle(p.process)
+	if p.launcher != 0 {
+		_ = windows.CloseHandle(p.launcher)
+	}
 }
 
 func (b *userTask) openWorker(binary string) (*userTaskProcess, error) {
@@ -170,12 +175,47 @@ func (p *userTaskProcess) verify(binary, sid string) error {
 	if err != nil || user.User.Sid.String() != sid || token.IsElevated() {
 		return foreign
 	}
-	var path [32768]uint16
-	n := uint32(len(path))
-	if windows.QueryFullProcessImageName(process, 0, &path[0], &n) != nil || !strings.EqualFold(windows.UTF16ToString(path[:n]), binary) {
+	expected, err := installlayout.ResolveLauncher(binary)
+	if err != nil {
 		return foreign
 	}
+	if !matchesTaskImage(process, expected) {
+		return foreign
+	}
+	if !strings.EqualFold(binary, expected) {
+		// Scheduler owns the stable launcher. Wait for its exit as well as
+		// the worker before changing the active generation.
+		var info windows.PROCESS_BASIC_INFORMATION
+		if windows.NtQueryInformationProcess(process, windows.ProcessBasicInformation, unsafe.Pointer(&info), uint32(unsafe.Sizeof(info)), nil) != nil ||
+			info.InheritedFromUniqueProcessId == 0 || info.InheritedFromUniqueProcessId > uintptr(^uint32(0)) {
+			return foreign
+		}
+		launcher, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(info.InheritedFromUniqueProcessId))
+		if err != nil {
+			return foreign
+		}
+		p.launcher = launcher
+		if !matchesTaskImage(launcher, binary) {
+			return foreign
+		}
+		var parent windows.Token
+		if windows.OpenProcessToken(launcher, windows.TOKEN_QUERY, &parent) != nil {
+			return foreign
+		}
+		defer parent.Close()
+		owner, err := parent.GetTokenUser()
+		if err != nil || owner.User.Sid.String() != sid || parent.IsElevated() {
+			return foreign
+		}
+	}
 	return nil
+}
+
+func matchesTaskImage(process windows.Handle, expected string) bool {
+	var path [32768]uint16
+	n := uint32(len(path))
+	return windows.QueryFullProcessImageName(process, 0, &path[0], &n) == nil &&
+		strings.EqualFold(windows.UTF16ToString(path[:n]), expected)
 }
 
 func (p *userTaskProcess) stop(ctx context.Context) error {
@@ -186,7 +226,13 @@ func (p *userTaskProcess) stop(ctx context.Context) error {
 	if err := windows.WriteFile(p.pipe, []byte{stopWorker}, &written, nil); err != nil || written != 1 {
 		return errors.New("could not request graceful user task shutdown")
 	}
-	return waitForTaskHandle(ctx, p.process)
+	if err := waitForTaskHandle(ctx, p.process); err != nil {
+		return err
+	}
+	if p.launcher != 0 {
+		return waitForTaskHandle(ctx, p.launcher)
+	}
+	return nil
 }
 
 func waitForTaskHandle(ctx context.Context, target windows.Handle) error {
