@@ -1168,19 +1168,45 @@ static void ReviewPaneHasNoWriteAction(void)
     app_controller_free(c);
 }
 
+typedef struct {
+    guint forgets, reads, pins;
+    gboolean pinned, continuation;
+} MemoryPeer;
+
 static void memory_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method,
                         json_t *params, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer request)
 {
-    guint *forgets = data;
+    MemoryPeer *peer = data;
     g_autoptr(json_t) response = NULL;
     if (!strcmp(method, "memory.list")) {
+        peer->reads++;
+        g_assert_cmpstr(app_string(params, "order"), ==, "recent");
+        g_assert_cmpint(json_object_get(params, "cursor") != NULL, ==, peer->continuation);
         response = json_loads("{\"ok\":true,\"payload\":{\"records\":[{\"id\":\"version-1\",\"subject\":\"Project Notes\","
-            "\"reference\":{\"providerId\":\"metiq\",\"id\":\"version-1\",\"revision\":\"rev\"}}]}}", 0, NULL);
+            "\"reference\":{\"providerId\":\"metiq\",\"id\":\"version-1\",\"revision\":\"rev\"}}],\"nextCursor\":\"snapshot\"}}", 0, NULL);
+    } else if (!strcmp(method, "memory.graph.get")) {
+        const json_t *root = json_object_get(params, "root");
+        gboolean history = json_is_true(json_object_get(params, "history"));
+        g_assert_cmpstr(app_string(root, "kind"), ==, history ? "record" : "lineage");
+        g_assert_cmpstr(app_string(root, "id"), ==, history ? "version-1" : "lineage-1");
+        response = json_pack("{s:b,s:{s:[{s:s,s:s,s:{s:s,s:s,s:s,s:b,s:{s:s,s:s,s:s}}}],s:[],s:b}}",
+            "ok", TRUE, "payload", "nodes", "kind", history ? "record" : "lineage",
+            "id", history ? "version-1" : "lineage-1", "record", "id", "version-1", "lineageId", "lineage-1",
+            "subject", "Project Notes", "pinned", peer->pinned, "reference", "providerId", "metiq", "id", "version-1",
+            "revision", "rev", "edges", "truncated", FALSE);
+    } else if (!strcmp(method, "memory.put")) {
+        peer->pins++;
+        g_assert_cmpstr(app_string(params, "id"), ==, "version-1");
+        g_assert_cmpstr(app_string(params, "text"), ==, "fixture");
+        g_assert_cmpint(json_is_true(json_object_get(params, "pinned")), ==, !peer->pinned);
+        peer->pinned = !peer->pinned;
+        response = json_pack("{s:b,s:{s:{s:s,s:b}}}", "ok", TRUE, "payload", "record", "id", "version-1", "pinned", peer->pinned);
     } else if (!strcmp(method, "memory.get")) {
+        g_assert_null(json_object_get(params, "history"));
         response = json_loads("{\"ok\":true,\"payload\":{\"status\":\"ok\",\"agentId\":\"main\",\"text\":\"fixture\","
             "\"reference\":{\"providerId\":\"metiq\",\"id\":\"version-1\",\"revision\":\"rev\"}}}", 0, NULL);
     } else if (!strcmp(method, "memory.record.forget")) {
-        ++*forgets;
+        peer->forgets++;
         g_assert_cmpuint(json_object_size(params), ==, 3);
         g_assert_cmpstr(app_string(params, "id"), ==, "version-1");
         g_assert_cmpstr(app_string(params, "agentId"), ==, "main");
@@ -1190,19 +1216,71 @@ static void memory_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const c
     reply(response, NULL, request);
 }
 
-static void MemoryForgetRequiresConfirmation(void)
+static void memory_observer(AppController *controller G_GNUC_UNUSED, AppChange change,
+                            const char *notice G_GNUC_UNUSED, gpointer data)
 {
-    guint forgets = 0;
-    AppController *controller = app_controller_new_fake(memory_peer, &forgets, review_changed, NULL);
+    GtkWidget **page = data;
+    if (*page && change == APP_MEMORY_CHANGED) memory_page_invalidate(*page);
+}
+
+static AppController *memory_controller(MemoryPeer *peer, GtkWidget **page)
+{
+    AppController *controller = app_controller_new_fake(memory_peer, peer, memory_observer, page);
     g_autoptr(json_t) hello = json_loads("{\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.admin\"]},"
-        "\"features\":{\"methods\":[\"memory.list\",\"memory.get\",\"memory.record.forget\"],\"methodDescriptors\":["
+        "\"features\":{\"methods\":[\"memory.list\",\"memory.get\",\"memory.graph.get\",\"memory.put\",\"memory.record.forget\"],\"methodDescriptors\":["
         "{\"name\":\"memory.list\",\"scope\":\"operator.read\"},{\"name\":\"memory.get\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"memory.graph.get\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"memory.put\",\"scope\":\"operator.admin\"},"
         "{\"name\":\"memory.record.forget\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
     app_controller_fake_ready(controller, 1, hello);
+    return controller;
+}
+
+static void MemoryRecentViewRefreshesOnChange(void)
+{
+    MemoryPeer peer = {0};
+    g_autoptr(GtkWidget) page = g_object_ref_sink(memory_page());
+    AppController *c = memory_controller(&peer, &page);
+    memory_page_bind(page, c, TRUE);
+    g_assert_cmpuint(peer.reads, ==, 1);
+    peer.continuation = TRUE;
+    g_signal_emit_by_name(find_button(page, "_Next Page"), "clicked");
+    g_assert_cmpuint(peer.reads, ==, 2);
+    peer.continuation = FALSE;
+    g_autoptr(json_t) changed = json_pack("{s:s,s:{}}", "event", "memory.changed", "payload");
+    app_controller_event(c, 1, changed);
+    g_assert_cmpuint(peer.reads, ==, 3);
+    memory_page_bind(page, NULL, FALSE);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
+static void MemoryPinTogglesInPlace(void)
+{
+    MemoryPeer peer = {0};
+    g_autoptr(GtkWidget) page = g_object_ref_sink(memory_page());
+    AppController *c = memory_controller(&peer, &page);
+    memory_page_bind(page, c, TRUE);
+    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    g_signal_emit_by_name(find_button(page, "_Pin"), "clicked");
+    g_assert_true(peer.pinned);
+    g_signal_emit_by_name(find_button(page, "_Unpin"), "clicked");
+    g_assert_false(peer.pinned);
+    g_assert_cmpuint(peer.pins, ==, 2);
+    memory_page_bind(page, NULL, FALSE);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
+static void MemoryForgetRequiresConfirmation(void)
+{
+    MemoryPeer peer = {0};
+    GtkWidget *page = NULL;
+    AppController *controller = memory_controller(&peer, &page);
     g_autoptr(AdwApplication) app = adw_application_new("org.metiq.MemoryFixture", G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
     GtkWidget *window = adw_application_window_new(GTK_APPLICATION(app));
-    GtkWidget *page = memory_page();
+    page = memory_page();
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), page);
     gtk_window_present(GTK_WINDOW(window));
     memory_page_bind(page, controller, TRUE);
@@ -1215,10 +1293,10 @@ static void MemoryForgetRequiresConfirmation(void)
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
     g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Project Notes (version-1)"));
     g_assert_cmpstr(adw_alert_dialog_get_default_response(ADW_ALERT_DIALOG(dialog)), ==, "cancel");
-    g_assert_cmpuint(forgets, ==, 0);
+    g_assert_cmpuint(peer.forgets, ==, 0);
     g_signal_emit_by_name(dialog, "response", "cancel");
     adw_dialog_force_close(dialog);
-    g_assert_cmpuint(forgets, ==, 0);
+    g_assert_cmpuint(peer.forgets, ==, 0);
 
     g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
@@ -1227,7 +1305,7 @@ static void MemoryForgetRequiresConfirmation(void)
     memory_page_bind(page, NULL, FALSE);
     g_signal_emit_by_name(dialog, "response", "forget");
     g_object_unref(dialog);
-    g_assert_cmpuint(forgets, ==, 0);
+    g_assert_cmpuint(peer.forgets, ==, 0);
 
     memory_page_bind(page, controller, TRUE);
     g_assert_null(find_button(page, "_Forget Record…"));
@@ -1237,7 +1315,7 @@ static void MemoryForgetRequiresConfirmation(void)
     dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
     g_signal_emit_by_name(dialog, "response", "forget");
-    g_assert_cmpuint(forgets, ==, 1);
+    g_assert_cmpuint(peer.forgets, ==, 1);
     memory_page_bind(page, NULL, FALSE);
     gtk_window_destroy(GTK_WINDOW(window));
     app_controller_quit(controller);
@@ -1554,6 +1632,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
     g_test_add_func("/workspace/ReviewGates", review_gates);
+    g_test_add_func("/workspace/MemoryRecentViewRefreshesOnChange", MemoryRecentViewRefreshesOnChange);
+    g_test_add_func("/workspace/MemoryPinTogglesInPlace", MemoryPinTogglesInPlace);
     g_test_add_func("/workspace/MemoryForgetRequiresConfirmation", MemoryForgetRequiresConfirmation);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);

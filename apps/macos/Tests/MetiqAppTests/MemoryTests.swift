@@ -3,6 +3,30 @@ import Testing
 import MetiqKit
 
 struct MemoryTests {
+    @Test func MemoryRecentViewRefreshesOnChange() {
+        let filters: [String: JSONValue] = ["tags": .array([.string("work")])]
+        #expect(MemoryData.recent(filters, cursor: "old")["cursor"] == .string("old"))
+        let refreshed = MemoryData.recent(filters, cursor: nil)
+        #expect(refreshed["cursor"] == nil)
+        #expect(refreshed["order"] == .string("recent"))
+        #expect(refreshed["tags"] == filters["tags"])
+    }
+
+    @MainActor @Test func MemoryPinTogglesInPlace() async throws {
+        for desired in [true, false] {
+            try await MemoryData.pin("head", text: "Exact text\n", pinned: desired) { request in
+                #expect(request == ["id": .string("head"), "text": .string("Exact text\n"), "pinned": .bool(desired)])
+                return .object(["record": .object(["id": .string("head"), "pinned": .bool(desired)])])
+            }
+        }
+        await #expect(throws: GatewayFailure.indeterminate) {
+            try await MemoryData.pin("head", text: "Exact text", pinned: true) { _ in
+                .object(["previousId": .string("head"),
+                         "record": .object(["id": .string("new"), "pinned": .bool(true)])])
+            }
+        }
+    }
+
     @MainActor @Test func MemoryForgetRequiresConfirmation() async throws {
         let target = MemoryData.ForgetTarget(id: "version-1", name: "Project Notes", revision: "rev", agent: "main")
         #expect(target.label == "Project Notes (version-1)")

@@ -435,6 +435,7 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
     if (controller && app_controller_state(controller) != APP_READY) controller = NULL;
     GtkWidget *canvases = g_object_get_data(G_OBJECT(root), "canvases");
     if (canvases) canvas_library_bind(canvases, controller, change);
+    if (page->memory && change == APP_MEMORY_CHANGED) memory_page_invalidate(page->memory);
     AppFence fence = controller ? app_controller_fence(controller) : (AppFence){0};
     if (page->controller != controller || page->fence.owner != fence.owner ||
         page->fence.generation != fence.generation || change == APP_STATE) {

@@ -7,6 +7,37 @@ namespace Metiq.Tests;
 public sealed class MemoryTests
 {
     [Fact]
+    public void MemoryRecentViewRefreshesOnChange()
+    {
+        Dictionary<string, object> filters = new() { ["tags"] = new[] { "work" } };
+        Assert.Equal("old", MemoryBrowser.Recent(filters, "old")["cursor"]);
+        var refreshed = MemoryBrowser.Recent(filters, null);
+        Assert.False(refreshed.ContainsKey("cursor"));
+        Assert.Equal("recent", refreshed["order"]);
+        Assert.Same(filters["tags"], refreshed["tags"]);
+    }
+
+    [Fact]
+    public async Task MemoryPinTogglesInPlace()
+    {
+        var peer = new Peer();
+        foreach (var pinned in new[] { true, false })
+            await MemoryBrowser.Pin(peer, "version-1", "Exact text\n", pinned, CancellationToken.None);
+        Assert.Equal(2, peer.Calls.Count);
+        for (int i = 0; i < peer.Calls.Count; i++)
+        {
+            var (method, request) = peer.Calls[i];
+            Assert.Equal("memory.put", method);
+            Assert.Equal("version-1", request.String("id"));
+            Assert.Equal("Exact text\n", request.String("text"));
+            Assert.Equal(i == 0, request.GetProperty("pinned").GetBoolean());
+        }
+        peer.Supersede = true;
+        await Assert.ThrowsAsync<GatewayException>(() =>
+            MemoryBrowser.Pin(peer, "version-1", "Exact text\n", true, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task MemoryForgetRequiresConfirmation()
     {
         var peer = new Peer();
@@ -37,14 +68,22 @@ public sealed class MemoryTests
 
     private sealed class Peer : IOperatorConnection
     {
-        public ManagementGrant ManagementGrant { get; } = new(null, "operator", ["operator.admin"], ["memory.record.forget"]);
+        public ManagementGrant ManagementGrant { get; } = new(null, "operator", ["operator.admin"], ["memory.record.forget", "memory.put"]);
         public bool Allowed { get; init; } = true;
         public List<(string Method, JsonElement Params)> Calls { get; } = [];
-        public bool Allows(string method) => Allowed && method == "memory.record.forget";
+        public bool Supersede { get; set; }
+        public bool Allows(string method) => Allowed && method is "memory.record.forget" or "memory.put";
         public bool SupportsEvent(string name) => false;
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             Calls.Add((method, JsonSerializer.SerializeToElement(parameters)));
+            if (method == "memory.put")
+            {
+                var pinned = Calls[^1].Params.GetProperty("pinned").GetBoolean();
+                if (Supersede) return Task.FromResult(JsonSerializer.SerializeToElement(new
+                    { record = new { id = "successor", pinned }, previousId = "version-1" }));
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { record = new { id = "version-1", pinned } }));
+            }
             return Task.FromResult(JsonSerializer.SerializeToElement(new { id = "version-1", lineageId = "lineage-1", lineageForgotten = true }));
         }
         public Task SubscribeAsync(string[] events, CancellationToken cancel) => throw new NotSupportedException();

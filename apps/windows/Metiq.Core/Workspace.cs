@@ -409,6 +409,7 @@ public sealed partial class DaemonContext
             ? rows.EnumerateArray().Select(row => row.String("key")).OfType<string>() : [];
 
     public long CronRevision { get; private set; }
+    public long MemoryRevision { get; private set; }
     public long CanvasRevision { get; private set; }
     public long HealthRevision { get; private set; }
     public long InboxRevision { get; private set; }
@@ -496,6 +497,9 @@ public sealed partial class DaemonContext
                 SetStatus("loading");
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Concat(TasksContract.Events(connection)).Distinct().ToArray();
+                if (MemoryBrowser.Allows(connection, DesktopContract.Method.Method_memory_list) &&
+                    connection.SupportsEvent("memory.changed"))
+                    events = events.Append("memory.changed").ToArray();
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
                 bool showMcpApps = Capabilities.Availability(connection, DesktopContract.Feature.Feature_mcp_app_read,
                     DesktopContract.Method.Method_mcp_app_view) == ManagementAvailability.Available;
@@ -579,6 +583,7 @@ public sealed partial class DaemonContext
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name is "task" or "task.suggestion" or "board.changed") { TasksRevision++; changed = true; }
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
+                        if (item.Name == "memory.changed") { MemoryRevision++; changed = true; }
                         if (item.Name is "canvas.update" or "canvas.deleted") { CanvasRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
                         if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }

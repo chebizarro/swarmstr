@@ -29,6 +29,7 @@ internal sealed class ManagementPage : IDisposable
     private readonly TextBlock saveStatus = Text("");
     private CancellationTokenSource? download;
     private string? selected;
+    private long memoryRevision;
     private long cronRevision, healthRevision, canvasRevision;
     private readonly CanvasLibrary? canvases;
     private bool disposed;
@@ -146,6 +147,11 @@ internal sealed class ManagementPage : IDisposable
     internal void Update()
     {
         if (!Matches(context, Route) || context is null) return;
+        if (memoryRevision != context.MemoryRevision)
+        {
+            memoryRevision = context.MemoryRevision;
+            memory?.Invalidate();
+        }
         if (canvases is not null && canvasRevision != context.CanvasRevision)
         {
             canvasRevision = context.CanvasRevision;

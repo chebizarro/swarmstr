@@ -4,7 +4,7 @@ import MetiqKit
 enum MemoryData {
     static let controls: [DesktopContract.Method] = [.method_memory_list, .method_memory_search, .method_memory_status,
         .method_memory_put, .method_memory_record_forget, .method_memory_intents_arm, .method_memory_intents_cancel]
-    static let methods = controls + [.method_memory_get, .method_sessions_list]
+    static let methods = controls + [.method_memory_get, .method_memory_graph_get, .method_sessions_list]
     static let scopes = ["agent", "user", "project", "local", "session", "team"]
     static let types = ["fact", "preference", "decision", "constraint", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]
 
@@ -24,6 +24,25 @@ enum MemoryData {
                 reference = ref
             }
         }
+    }
+
+    static func recent(_ filters: [String: JSONValue], cursor: String?) -> [String: JSONValue] {
+        var request = filters
+        request["order"] = .string("recent")
+        request["limit"] = .integer(30)
+        request["cursor"] = cursor.map(JSONValue.string)
+        return request
+    }
+
+    static func stale(_ error: any Error) -> Bool {
+        (error as? GatewayRejection)?.details?["code"]?.string == "MEMORY_CURSOR_STALE"
+    }
+
+    @MainActor static func pin(_ id: String, text: String, pinned: Bool,
+                    send: ([String: JSONValue]) async throws -> JSONValue) async throws {
+        let reply = try await send(["id": .string(id), "text": .string(text), "pinned": .bool(pinned)])
+        guard reply["record"]?["id"]?.string == id, reply["record"]?["pinned"]?.bool == pinned,
+              reply["previousId"] == nil else { throw GatewayFailure.indeterminate }
     }
 
     struct Session: Equatable {
@@ -69,6 +88,15 @@ struct MemoryBrowser: View {
     @State private var query = ""
     @State private var records: [MemoryData.Record] = []
     @State private var selectors: [String: JSONValue] = [:]
+    @State private var recent = true
+    @State private var refreshPending = false
+    @State private var listTruncated = false
+    @State private var versions: [MemoryData.Record] = []
+    @State private var historyCursor: String?
+    @State private var historyTruncated = false
+    @State private var lineage: String?
+    @State private var historical = false
+    @State private var pinned: Bool?
     @State private var next: String?
     @State private var record: MemoryData.Record?
     @State private var fullText: String?
@@ -103,9 +131,18 @@ struct MemoryBrowser: View {
         }
         .formStyle(.grouped).disabled(operation != nil)
         .overlay(alignment: .topTrailing) { if operation != nil { ProgressView().controlSize(.small).padding() } }
-        .onAppear { if allows(.method_memory_status) { perform { try await status() } } }
+        .onAppear {
+            perform {
+                if allows(.method_memory_list) { try await readRecent([:], cursor: nil) }
+                if allows(.method_memory_status) { try await status() }
+            }
+        }
+        .onChange(of: context.memoryRevision) { _, _ in
+            guard recent, allows(.method_memory_list) else { return }
+            next = nil; refreshPending = true; refreshRecent()
+        }
         .onDisappear {
-            operation?.cancel(); operation = nil; clearResults()
+            operation?.cancel(); operation = nil; refreshPending = false; recent = true; clearResults()
             sessions = []; selected = nil; forgetTarget = nil
             health = ""; notice = ""; query = ""; tag = ""; trigger = ""; reminder = ""; intentID = ""
         }
@@ -144,9 +181,10 @@ struct MemoryBrowser: View {
                     }
                     if let next { Button("Next Page") { load(search: false, params: selectors, cursor: next) } }
                 }
+                if listTruncated { Text("Results are truncated. Narrow the filters.") }
                 ForEach(records) { row in
                     VStack(alignment: .leading) {
-                        if allows(.method_memory_get) { Button(row.name) { open(row) } }
+                        if allows(.method_memory_get) && allows(.method_memory_graph_get) { Button(row.name) { open(row) } }
                         else { Text(verbatim: row.name) }
                         Text(verbatim: row.metadata).foregroundStyle(.secondary)
                         Text(verbatim: row.summary).textSelection(.enabled)
@@ -155,14 +193,40 @@ struct MemoryBrowser: View {
             }
         }
         if let record, let fullText {
-            Section("Current Record") {
+            Section(historical ? "Historical Version" : "Current Record") {
                 LabeledContent("Record", value: record.name)
                 Text(verbatim: fullText).textSelection(.enabled)
                 if let opened, allows(.method_memory_record_forget) {
                     Button("Forget Record…", role: .destructive) { forgetTarget = opened }
                 }
                 if partial { Text("Text is truncated; editing is unavailable.") }
-                if !partial, allows(.method_memory_put) { Button("Edit Text") { draft = fullText; editing = true } }
+                if !partial, !historical, allows(.method_memory_put) {
+                    Button("Edit Text") { draft = fullText; editing = true }
+                    if let pinned {
+                        Button(pinned ? "Unpin" : "Pin") {
+                            perform {
+                                try await MemoryData.pin(record.id, text: fullText, pinned: !pinned) {
+                                    try await call(.method_memory_put, $0)
+                                }
+                                self.pinned = !pinned
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let lineage {
+            Section("Version History") {
+                Button("Open Current Version") { perform { try await openHead(lineage) } }
+                ForEach(versions) { version in
+                    Button("\(version.name) (\(version.id))") {
+                        perform { try await openVersion(version, lineage: lineage) }
+                    }
+                }
+                if let historyCursor {
+                    Button("More Versions") { perform { try await readHistory("lineage", lineage, cursor: historyCursor) } }
+                }
+                if historyTruncated { Text("Version history is truncated.") }
             }
         }
     }
@@ -212,7 +276,7 @@ struct MemoryBrowser: View {
         guard operation == nil, context.fence == fence else { return }
         notice = ""
         operation = Task { @MainActor in
-            defer { if !Task.isCancelled { operation = nil } }
+            defer { if !Task.isCancelled { operation = nil; refreshRecent() } }
             do { try await action() }
             catch { if !Task.isCancelled && context.fence == fence { notice = errorText(error) } }
         }
@@ -221,36 +285,129 @@ struct MemoryBrowser: View {
         let reply = try await call(.method_memory_status)
         health = [reply["status"]?.string, reply["authority"]?.string].compactMap { $0 }.joined(separator: " · ")
     }
-    private func clearDetail() { record = nil; opened = nil; fullText = nil; partial = false; editing = false; draft = ""; subject = "" }
-    private func clearResults() { clearDetail(); records = []; next = nil; selectors = [:] }
+    private func clearDetail() {
+        clearText(); versions = []; lineage = nil; historyCursor = nil; historyTruncated = false
+    }
+    private func clearText() {
+        record = nil; opened = nil; fullText = nil; partial = false; historical = false; pinned = nil
+        editing = false; draft = ""; subject = ""
+    }
+    private func clearResults() {
+        clearDetail(); records = []; next = nil; selectors = [:]; listTruncated = false
+    }
+
+    private func refreshRecent() {
+        guard refreshPending, operation == nil, recent else { return }
+        refreshPending = false
+        let filters = selectors
+        perform { try await readRecent(filters, cursor: nil) }
+    }
+
+    private func readRecent(_ filters: [String: JSONValue], cursor: String?) async throws {
+        selectors = filters
+        if cursor == nil { records = []; next = nil; listTruncated = false }
+        let revision = context.memoryRevision
+        let reply: JSONValue
+        do { reply = try await call(.method_memory_list, MemoryData.recent(filters, cursor: cursor)) }
+        catch where cursor != nil && MemoryData.stale(error) {
+            try await readRecent(filters, cursor: nil)
+            return
+        }
+        guard revision == context.memoryRevision else { refreshPending = true; return }
+        guard let rows = reply["records"]?.array else { throw GatewayFailure.protocolViolation }
+        var seen = Set(records.map(\.id))
+        records += rows.compactMap { MemoryData.Record($0, search: false) }.filter { seen.insert($0.id).inserted }
+        next = reply["nextCursor"]?.string
+        listTruncated = listTruncated || reply["truncated"]?.bool == true
+        if records.isEmpty { notice = "No memories found." }
+    }
 
     private func load(search: Bool, params: [String: JSONValue], cursor: String? = nil) {
         perform {
+            recent = !search; refreshPending = false
+            if !search {
+                try await readRecent(params, cursor: cursor)
+                return
+            }
             clearResults()
             var request = params
             request["limit"] = .integer(30)
-            if let cursor { request["cursor"] = .string(cursor) }
-            let reply = try await call(search ? .method_memory_search : .method_memory_list, request)
-            guard let rows = reply[search ? "results" : "records"]?.array else { throw GatewayFailure.protocolViolation }
+            let reply = try await call(.method_memory_search, request)
+            guard let rows = reply["results"]?.array else { throw GatewayFailure.protocolViolation }
             var seen = Set<String>()
-            records = rows.compactMap { MemoryData.Record($0, search: search) }.filter { seen.insert($0.id).inserted }
-            selectors = params; next = search ? nil : reply["nextCursor"]?.string
+            records = rows.compactMap { MemoryData.Record($0, search: true) }.filter { seen.insert($0.id).inserted }
+            listTruncated = reply["truncated"]?.bool == true
             if records.isEmpty { notice = "No memories found." }
-            else if reply["truncated"]?.bool == true { notice = "Results are truncated. Narrow the filters." }
         }
     }
+
+    private func graphRoot(_ kind: String, _ id: String) -> JSONValue {
+        .object(["kind": .string(kind), "id": .string(id)])
+    }
+
+    private func readHistory(_ kind: String, _ id: String, cursor: String? = nil) async throws {
+        if cursor == nil { versions = []; historyCursor = nil; historyTruncated = false }
+        var request: [String: JSONValue] = ["root": graphRoot(kind, id), "history": .bool(true), "limit": .integer(30)]
+        if let cursor { request["cursor"] = .string(cursor) }
+        let reply: JSONValue
+        do { reply = try await call(.method_memory_graph_get, request) }
+        catch where cursor != nil && MemoryData.stale(error) {
+            try await readHistory(kind, id)
+            return
+        }
+        guard let nodes = reply["nodes"]?.array else { throw GatewayFailure.protocolViolation }
+        var seen = Set(versions.map(\.id))
+        versions += nodes.compactMap { $0["record"].flatMap { MemoryData.Record($0, search: false) } }
+            .filter { seen.insert($0.id).inserted }
+        lineage = kind == "lineage" ? id : nodes.compactMap { $0["record"]?["lineageId"]?.string }.first
+        historyCursor = reply["nextCursor"]?.string
+        historyTruncated = historyTruncated || reply["truncated"]?.bool == true
+    }
+
     private func open(_ row: MemoryData.Record) {
         perform {
             clearDetail()
-            let reply = try await call(.method_memory_get, ["reference": row.reference])
-            guard reply["status"]?.string == "ok", reply["reference"]?["id"]?.string == row.id,
-                  let text = reply["text"]?.string else { notice = "The current record is unavailable. Browse or search again."; return }
-            record = row; fullText = text
-            opened = MemoryData.ForgetTarget(id: row.id, name: row.name,
-                revision: reply["reference"]?["revision"]?.string, agent: reply["agentId"]?.string)
-            partial = reply["truncated"]?.bool == true || reply["nextFrom"] != nil
+            try await readHistory("record", row.id)
+            guard let lineage else { notice = "Record unavailable."; return }
+            try await openHead(lineage)
         }
     }
+
+    private func head(_ lineage: String) async throws -> JSONValue? {
+        let reply = try await call(.method_memory_graph_get, ["root": graphRoot("lineage", lineage), "limit": .integer(1)])
+        return reply["nodes"]?.array?.first { $0["kind"]?.string == "lineage" && $0["id"]?.string == lineage }?["record"]
+    }
+
+    private func openHead(_ lineage: String) async throws {
+        clearText()
+        guard let detail = try await head(lineage), let row = MemoryData.Record(detail, search: false) else {
+            notice = "Current record unavailable."; return
+        }
+        try await readText(row, historical: false, pinned: detail["pinned"]?.bool)
+    }
+
+    private func openVersion(_ row: MemoryData.Record, lineage: String) async throws {
+        clearText()
+        let current = try await head(lineage)
+        if let current, current["id"]?.string == row.id, let head = MemoryData.Record(current, search: false) {
+            try await readText(head, historical: false, pinned: current["pinned"]?.bool)
+        } else {
+            try await readText(row, historical: true, pinned: nil)
+        }
+    }
+
+    private func readText(_ row: MemoryData.Record, historical: Bool, pinned: Bool?) async throws {
+        var request = ["reference": row.reference]
+        if historical { request["history"] = .bool(true) }
+        let reply = try await call(.method_memory_get, request)
+        guard reply["status"]?.string == "ok", reply["reference"]?["id"]?.string == row.id,
+              let text = reply["text"]?.string else { notice = "Record unavailable. Browse or search again."; return }
+        record = row; fullText = text; self.historical = historical; self.pinned = pinned
+        opened = MemoryData.ForgetTarget(id: row.id, name: row.name,
+            revision: reply["reference"]?["revision"]?.string, agent: reply["agentId"]?.string)
+        partial = reply["truncated"]?.bool == true || reply["nextFrom"] != nil
+    }
+
     private func save() {
         let text = clean(draft), name = clean(subject), expected = record?.id
         guard editing, !text.isEmpty else { return }

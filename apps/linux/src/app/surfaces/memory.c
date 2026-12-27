@@ -8,12 +8,17 @@ static const char *const types[] = {"Any Type", "fact", "preference", "decision"
 
 typedef struct {
     GtkWidget *root, *notice, *health, *status_box, *browse, *search, *results, *detail, *editor, *add;
+    GtkWidget *history, *more_versions, *truncation;
     GtkWidget *scope, *type, *tag, *query, *draft, *subject, *next;
     GtkWidget *session_box, *sessions, *intents, *intent, *trigger, *reminder, *arm, *cancel;
     AppController *controller;
     AppFence fence;
     guint epoch;
-    gboolean busy;
+    gboolean busy, recent, pending, truncated;
+    guint revision;
+    GHashTable *seen, *versions;
+    char *lineage, *history_cursor;
+
     GCancellable *reads;
     AdwDialog *confirmation;
     json_t *selectors, *targets, *opened;
@@ -22,7 +27,7 @@ typedef struct {
 
 typedef struct {
     GWeakRef root;
-    guint epoch;
+    guint epoch, revision;
     const char *method;
     json_t *target;
 } Request;
@@ -101,15 +106,37 @@ static void close_editor(Page *p)
     g_clear_pointer(&p->expected, g_free);
 }
 
-static void clear_detail(Page *p) { close_editor(p); clear(p->detail); g_clear_pointer(&p->opened, json_decref); }
+static void clear_text(Page *p) { close_editor(p); clear(p->detail); g_clear_pointer(&p->opened, json_decref); }
+
+static void clear_history(Page *p)
+{
+    clear(p->history);
+    g_hash_table_remove_all(p->versions);
+    g_clear_pointer(&p->history_cursor, g_free);
+    gtk_widget_set_visible(p->more_versions, FALSE);
+}
+
+static void clear_detail(Page *p)
+{
+    clear_text(p); clear_history(p);
+    g_clear_pointer(&p->lineage, g_free);
+}
+
+static void clear_list(Page *p)
+{
+    clear(p->results);
+    g_hash_table_remove_all(p->seen);
+    g_clear_pointer(&p->cursor, g_free);
+    p->truncated = FALSE;
+    gtk_label_set_text(GTK_LABEL(p->truncation), "");
+    gtk_widget_set_visible(p->next, FALSE);
+}
 
 static void clear_results(Page *p)
 {
     clear_detail(p);
-    clear(p->results);
-    g_clear_pointer(&p->cursor, g_free);
+    clear_list(p);
     g_clear_pointer(&p->selectors, json_decref);
-    gtk_widget_set_visible(p->next, FALSE);
 }
 
 static void clear_sessions(Page *p)
@@ -127,7 +154,7 @@ static Request *request_new(Page *p, const char *method, json_t *target)
 {
     Request *r = g_new0(Request, 1);
     g_weak_ref_init(&r->root, p->root);
-    r->epoch = p->epoch;
+    r->epoch = p->epoch; r->revision = p->revision;
     r->method = method;
     r->target = json_incref(target);
     return r;
@@ -184,12 +211,91 @@ static void save_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
     call(p, METHOD(memory_put), params, NULL);
 }
 
+static void read_history(Page *p, const char *kind, const char *id, const char *cursor)
+{
+    g_autoptr(json_t) params = json_pack("{s:{s:s,s:s},s:b,s:i}", "root", "kind", kind,
+                                        "id", id, "history", TRUE, "limit", 30);
+    if (cursor) json_object_set_new(params, "cursor", json_string(cursor));
+    else clear_history(p);
+    call(p, METHOD(memory_graph_get), params, params);
+}
+
+static void read_head(Page *p, json_t *selected)
+{
+    if (!p->lineage) return;
+    clear_text(p);
+    g_autoptr(json_t) params = json_pack("{s:{s:s,s:s},s:i}", "root", "kind", "lineage", "id", p->lineage, "limit", 1);
+    call(p, METHOD(memory_graph_get), params, selected);
+}
+
 static void open_record(GtkButton *w, Page *p)
 {
-    clear_detail(p);
     json_t *row = g_object_get_data(G_OBJECT(w), "memory-row");
-    g_autoptr(json_t) params = json_pack("{s:O}", "reference", json_object_get(row, "reference"));
-    call(p, METHOD(memory_get), params, row);
+    const char *id = app_string(json_object_get(row, "reference"), "id");
+    if (!id) return;
+    clear_detail(p);
+    read_history(p, "record", id, NULL);
+}
+
+static void version_clicked(GtkButton *w, Page *p)
+{
+    read_head(p, g_object_get_data(G_OBJECT(w), "version"));
+}
+
+static void more_versions(GtkButton *unused G_GNUC_UNUSED, Page *p)
+{
+    if (p->lineage && p->history_cursor) read_history(p, "lineage", p->lineage, p->history_cursor);
+}
+
+static gboolean memory_readable(Page *p)
+{
+    return allows(p->controller, METHOD(memory_get)) && allows(p->controller, METHOD(memory_graph_get));
+}
+
+static void display_history(Page *p, const json_t *payload, const json_t *request)
+{
+    gboolean more = json_object_get(request, "cursor") != NULL;
+    if (!more) {
+        gtk_box_append(GTK_BOX(p->history), label("Version History"));
+        button(p->history, "Open _Current Version", G_CALLBACK(version_clicked), p);
+    }
+    json_t *rows = json_object_get(payload, "nodes"), *node;
+    size_t i;
+    json_array_foreach(rows, i, node) {
+        json_t *record = json_object_get(node, "record");
+        const char *id = app_string(record, "id"), *lineage = app_string(record, "lineageId");
+        if (!id || !lineage || g_strcmp0(id, app_string(json_object_get(record, "reference"), "id"))) continue;
+        if (!p->lineage) p->lineage = g_strdup(lineage);
+        if (g_strcmp0(p->lineage, lineage) || !g_hash_table_add(p->versions, g_strdup(id))) continue;
+        const char *subject = app_string(record, "subject");
+        g_autofree char *title = g_strdup_printf("%s (%s)", subject && *subject ? subject : "Version", id);
+        GtkWidget *w = button(p->history, "Version", G_CALLBACK(version_clicked), p);
+        gtk_button_set_use_underline(GTK_BUTTON(w), FALSE);
+        gtk_button_set_label(GTK_BUTTON(w), title);
+        g_object_set_data_full(G_OBJECT(w), "version", json_incref(record), (GDestroyNotify)json_decref);
+    }
+    g_free(p->history_cursor);
+    p->history_cursor = g_strdup(app_string(payload, "nextCursor"));
+    gtk_widget_set_visible(p->more_versions, p->history_cursor != NULL);
+    if (!more && json_is_true(json_object_get(payload, "truncated")))
+        gtk_box_append(GTK_BOX(p->history), label("Version history is truncated."));
+    if (!more && !g_strcmp0(app_string(json_object_get(request, "root"), "kind"), "record")) {
+        if (p->lineage) read_head(p, NULL);
+        else set_notice(p, "Record unavailable.");
+    }
+}
+
+static void pin_clicked(GtkButton *w, Page *p)
+{
+    json_t *params = g_object_get_data(G_OBJECT(w), "pin-request");
+    call(p, METHOD(memory_put), params, params);
+}
+
+static void set_pin(GtkWidget *w, const char *id, const char *text, gboolean pinned)
+{
+    gtk_button_set_label(GTK_BUTTON(w), pinned ? "_Unpin" : "_Pin");
+    g_object_set_data_full(G_OBJECT(w), "pin-request",
+        json_pack("{s:s,s:s,s:b}", "id", id, "text", text, "pinned", !pinned), (GDestroyNotify)json_decref);
 }
 
 static void display_records(Page *p, const json_t *payload, gboolean search)
@@ -198,14 +304,13 @@ static void display_records(Page *p, const json_t *payload, gboolean search)
     if (!json_is_array(rows)) { set_notice(p, "Invalid memory list response."); return; }
     size_t i;
     json_t *row;
-    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
     json_array_foreach(rows, i, row) {
         const char *id = app_string(row, search ? "memory_id" : "id");
-        if (!id || !*id || g_hash_table_contains(seen, id)) continue;
+        if (!id || !*id || g_hash_table_contains(p->seen, id)) continue;
         g_autoptr(json_t) reference = search ? json_pack("{s:s,s:s}", "providerId", "metiq", "id", id) :
             json_incref(json_object_get(row, "reference"));
         if (g_strcmp0(app_string(reference, "id"), id)) continue;
-        g_hash_table_add(seen, (gpointer)id);
+        g_hash_table_add(p->seen, g_strdup(id));
         const char *name = app_string(row, search ? "topic" : "subject");
         if (!name || !*name) name = id;
         GtkWidget *item = box(p->results);
@@ -222,7 +327,7 @@ static void display_records(Page *p, const json_t *payload, gboolean search)
         if (metadata->len) gtk_box_append(GTK_BOX(item), label(metadata->str));
         const char *summary = app_string(row, search ? "text" : "summary");
         if (summary) gtk_box_append(GTK_BOX(item), label(summary));
-        if (allows(p->controller, METHOD(memory_get))) {
+        if (memory_readable(p)) {
             GtkWidget *open = button(item, "_Open Record", G_CALLBACK(open_record), p);
             g_autofree char *accessible = g_strdup_printf("Open %s", name);
             gtk_accessible_update_property(GTK_ACCESSIBLE(open), GTK_ACCESSIBLE_PROPERTY_LABEL, accessible, -1);
@@ -230,20 +335,45 @@ static void display_records(Page *p, const json_t *payload, gboolean search)
                 json_pack("{s:o,s:s}", "reference", g_steal_pointer(&reference), "name", name), (GDestroyNotify)json_decref);
         }
     }
-    if (!search) p->cursor = g_strdup(app_string(payload, "nextCursor"));
+    g_free(p->cursor);
+    p->cursor = search ? NULL : g_strdup(app_string(payload, "nextCursor"));
     gtk_widget_set_visible(p->next, p->cursor && *p->cursor);
-    if (!g_hash_table_size(seen)) set_notice(p, "No memories found.");
-    else if (json_is_true(json_object_get(payload, "truncated"))) set_notice(p, "Results are truncated. Narrow the filters.");
+    if (!g_hash_table_size(p->seen)) set_notice(p, "No memories found.");
+    p->truncated |= json_is_true(json_object_get(payload, "truncated"));
+    if (p->truncated) gtk_label_set_text(GTK_LABEL(p->truncation), "Results are truncated. Narrow the filters.");
 }
 
 static void load_page(Page *p, json_t *selectors, const char *cursor)
 {
     g_autoptr(json_t) params = json_copy(selectors);
+    json_object_set_new(params, "order", json_string("recent"));
+    json_object_set_new(params, "limit", json_integer(30));
     if (cursor) json_object_set_new(params, "cursor", json_string(cursor));
+    else clear_list(p);
     json_incref(selectors);
-    clear_results(p);
+    g_clear_pointer(&p->selectors, json_decref);
     p->selectors = selectors;
-    call(p, METHOD(memory_list), params, NULL);
+    p->recent = TRUE;
+    call(p, METHOD(memory_list), params, params);
+}
+
+static void refresh_recent(Page *p)
+{
+    if (!p->pending || p->busy || !allows(p->controller, METHOD(memory_list))) return;
+    p->pending = FALSE;
+    g_autoptr(json_t) blank = p->selectors ? NULL : json_object();
+    load_page(p, p->selectors ? p->selectors : blank, NULL);
+}
+
+void memory_page_invalidate(GtkWidget *root)
+{
+    Page *p = g_object_get_data(G_OBJECT(root), "memory-page");
+    if (!p->recent || !allows(p->controller, METHOD(memory_list))) return;
+    p->revision++;
+    p->pending = TRUE;
+    g_clear_pointer(&p->cursor, g_free);
+    gtk_widget_set_visible(p->next, FALSE);
+    refresh_recent(p);
 }
 
 static void browse_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
@@ -266,7 +396,7 @@ static void search_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
 {
     g_autofree char *query = input(p->query);
     if (!*query) { set_notice(p, "Enter a search query."); return; }
-    clear_results(p);
+    clear_results(p); p->recent = p->pending = FALSE;
     g_autoptr(json_t) params = json_pack("{s:s,s:i}", "query", query, "limit", 30);
     call(p, METHOD(memory_search), params, NULL);
 }
@@ -362,7 +492,7 @@ static void intent_clicked(GtkButton *w, Page *p)
     call(p, arm ? METHOD(memory_intents_arm) : METHOD(memory_intents_cancel), params, json_object_get(params, "id"));
 }
 
-static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
+static void handle_reply(SurfaceStatus status, const json_t *payload, gpointer data)
 {
     g_autoptr(Request) r = data;
     g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
@@ -370,13 +500,46 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
     if (!p || p->epoch != r->epoch) return;
     p->busy = FALSE;
     gtk_widget_set_sensitive(p->root, TRUE);
+    if (status == SURFACE_CURSOR_STALE && !strcmp(r->method, METHOD(memory_list)) && json_object_get(r->target, "cursor")) {
+        p->pending = TRUE;
+        return;
+    }
+    if (status == SURFACE_CURSOR_STALE && !strcmp(r->method, METHOD(memory_graph_get)) &&
+        json_is_true(json_object_get(r->target, "history")) && json_object_get(r->target, "cursor")) {
+        json_t *root_ref = json_object_get(r->target, "root");
+        read_history(p, app_string(root_ref, "kind"), app_string(root_ref, "id"), NULL);
+        return;
+    }
     if (status != SURFACE_OK) {
         set_notice(p, status == SURFACE_DENIED ? "The daemon denied access." : "The daemon did not confirm the request.");
         return;
     }
     set_notice(p, "");
     if (!strcmp(r->method, METHOD(memory_list)) || !strcmp(r->method, METHOD(memory_search))) {
-        display_records(p, payload, !strcmp(r->method, METHOD(memory_search)));
+        if (strcmp(r->method, METHOD(memory_list)) || p->revision == r->revision)
+            display_records(p, payload, !strcmp(r->method, METHOD(memory_search)));
+    } else if (!strcmp(r->method, METHOD(memory_graph_get))) {
+        if (json_is_true(json_object_get(r->target, "history"))) {
+            display_history(p, payload, r->target);
+            return;
+        }
+        json_t *nodes = json_object_get(payload, "nodes"), *node;
+        json_t *head = NULL;
+        size_t i;
+        json_array_foreach(nodes, i, node) {
+            if (!g_strcmp0(app_string(node, "kind"), "lineage") && !g_strcmp0(app_string(node, "id"), p->lineage)) {
+                head = json_object_get(node, "record"); break;
+            }
+        }
+        gboolean historical = r->target && (!head || g_strcmp0(app_string(r->target, "id"), app_string(head, "id")));
+        json_t *row = historical ? r->target : head;
+        json_t *reference = json_object_get(row, "reference");
+        if (!reference || !app_string(reference, "id")) { set_notice(p, "Current record unavailable."); return; }
+        g_autoptr(json_t) params = json_pack("{s:O}", "reference", reference);
+        if (historical) json_object_set_new(params, "history", json_true());
+        g_autoptr(json_t) target = json_copy(row);
+        json_object_set_new(target, "historical", json_boolean(historical));
+        call(p, METHOD(memory_get), params, target);
     } else if (!strcmp(r->method, METHOD(memory_get))) {
         const char *id = app_string(json_object_get(r->target, "reference"), "id"), *text = app_string(payload, "text");
         json_t *reference = json_object_get(payload, "reference");
@@ -384,8 +547,10 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
             g_strcmp0(id, app_string(reference, "id")) || !text) {
             set_notice(p, "The current record is unavailable. Browse or search again."); return;
         }
-        const char *name = app_string(r->target, "name");
-        g_autofree char *heading = g_strdup_printf("Current Record: %s", name);
+        const char *name = app_string(r->target, "subject");
+        if (!name || !*name) name = id;
+        gboolean historical = json_is_true(json_object_get(r->target, "historical"));
+        g_autofree char *heading = g_strdup_printf("%s: %s", historical ? "Historical Version" : "Current Record", name);
         p->opened = json_pack("{s:s,s:s}", "id", id, "name", name);
         const char *agent = app_string(payload, "agentId");
         if (agent) json_object_set_new(p->opened, "agentId", json_string(agent));
@@ -397,7 +562,13 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
             button(p->detail, "_Forget Record…", G_CALLBACK(forget_clicked), p);
         if (json_is_true(json_object_get(payload, "truncated")) || json_object_get(payload, "nextFrom"))
             gtk_box_append(GTK_BOX(p->detail), label("Text is truncated; editing is unavailable."));
-        else if (allows(p->controller, METHOD(memory_put))) {
+        else if (!historical && allows(p->controller, METHOD(memory_put))) {
+            json_t *pinned = json_object_get(r->target, "pinned");
+            if (json_is_boolean(pinned)) {
+                GtkWidget *w = button(p->detail, "_Pin", G_CALLBACK(pin_clicked), p);
+                g_object_set_data(G_OBJECT(w), "memory-pin", GINT_TO_POINTER(1));
+                set_pin(w, id, text, json_is_true(pinned));
+            }
             GtkWidget *edit_button = button(p->detail, "_Edit Text", G_CALLBACK(edit_clicked), p);
             g_object_set_data_full(G_OBJECT(edit_button), "record", json_incref((json_t *)payload), (GDestroyNotify)json_decref);
         }
@@ -406,7 +577,16 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
         g_autofree char *health = g_strdup_printf("Memory status: %s%s%s", state ? state : "unknown", authority ? " · " : "", authority ? authority : "");
         gtk_label_set_text(GTK_LABEL(p->health), health);
     } else if (!strcmp(r->method, METHOD(memory_put))) {
-        if (app_string(json_object_get(payload, "record"), "id")) {
+        if (r->target) {
+            json_t *record = json_object_get(payload, "record");
+            json_t *pinned = json_object_get(r->target, "pinned");
+            const char *id = app_string(r->target, "id"), *text = app_string(r->target, "text");
+            if (!g_strcmp0(app_string(record, "id"), id) && json_object_get(record, "pinned") == pinned &&
+                !json_object_get(payload, "previousId")) {
+                for (GtkWidget *w = gtk_widget_get_first_child(p->detail); w; w = gtk_widget_get_next_sibling(w))
+                    if (g_object_get_data(G_OBJECT(w), "memory-pin")) set_pin(w, id, text, json_is_true(pinned));
+            } else set_notice(p, "Pin change was not confirmed. Reopen the record before trying again.");
+        } else if (app_string(json_object_get(payload, "record"), "id")) {
             clear_results(p);
             set_notice(p, "Memory saved. Browse or search to see the current record.");
         } else set_notice(p, "Save was not confirmed. Check the record before trying again.");
@@ -428,6 +608,15 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
     }
 }
 
+static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
+    handle_reply(status, payload, data);
+    Page *p = root ? g_object_get_data(G_OBJECT(root), "memory-page") : NULL;
+    if (p) refresh_recent(p);
+}
+
 static void page_free(gpointer data)
 {
     Page *p = data;
@@ -438,12 +627,16 @@ static void page_free(gpointer data)
     json_decref(p->selectors);
     g_free(p->cursor);
     g_free(p->expected);
+    g_free(p->lineage); g_free(p->history_cursor);
+    g_hash_table_unref(p->seen); g_hash_table_unref(p->versions);
     g_free(p);
 }
 
 GtkWidget *memory_page(void)
 {
     Page *p = g_new0(Page, 1);
+    p->seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    p->versions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     g_object_set_data_full(G_OBJECT(p->root), "memory-page", p, page_free);
     p->notice = label(NULL);
@@ -463,8 +656,12 @@ GtkWidget *memory_page(void)
     p->tag = entry(p->browse, "Ta_g");
     button(p->browse, "_Browse", G_CALLBACK(browse_clicked), p);
     p->next = button(p->browse, "_Next Page", G_CALLBACK(next_clicked), p);
+    p->truncation = label("");
+    gtk_box_append(GTK_BOX(p->root), p->truncation);
     p->results = box(p->root);
     p->detail = box(p->root);
+    p->history = box(p->root);
+    p->more_versions = button(p->root, "More _Versions", G_CALLBACK(more_versions), p);
     p->add = button(p->root, "_Add Memory", G_CALLBACK(add_clicked), p);
     p->editor = box(p->root);
     p->subject = entry(box(p->editor), "S_ubject");
@@ -523,5 +720,7 @@ void memory_page_bind(GtkWidget *root, AppController *controller, gboolean activ
     gtk_widget_set_visible(p->arm, arm);
     gtk_widget_set_visible(p->cancel, cancel);
     if (controller) p->reads = g_cancellable_new();
+    p->recent = p->pending = allows(controller, METHOD(memory_list));
     if (status) refresh_status(NULL, p);
+    refresh_recent(p);
 }

@@ -23,7 +23,14 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
     private MemoryBrowser.ForgetTarget? opened;
     private ContentDialog? confirmation;
     private CancellationTokenSource? viewing;
-    private bool busy;
+    private bool busy, recent = true, refreshPending, truncated;
+    private readonly HashSet<string> seen = [];
+    private readonly StackPanel history = new() { Spacing = 8 };
+    private readonly TextBlock truncation = Text("");
+    private readonly HashSet<string> seenVersions = [];
+    private readonly Button moreVersions = new() { Content = "More versions", Visibility = Visibility.Collapsed };
+    private string? lineage, historyCursor;
+    private long revision;
     internal StackPanel Content { get; } = new() { Spacing = 10 };
     private bool Allows(string method) => MemoryBrowser.Allows(connection, method);
     private static TextBlock Text(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
@@ -71,8 +78,16 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
             next.Click += async (_, _) => { if (cursor is { } token) await Load(false, selectors, token); };
             Content.Children.Add(next);
         }
+        Content.Children.Add(truncation);
         Content.Children.Add(results);
         Content.Children.Add(detail);
+        Content.Children.Add(history);
+        moreVersions.Click += async (_, _) =>
+        {
+            if (lineage is { } id && historyCursor is { } page)
+                await Run(token => ReadHistory("lineage", id, page, token));
+        };
+        Content.Children.Add(moreVersions);
         if (Allows(Method_memory_put))
         {
             Content.Children.Add(Action("Add memory", () => { ClearDetail(); Edit(null, ""); return Task.CompletedTask; }));
@@ -89,13 +104,18 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
     {
         if (viewing is not null) return;
         viewing = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-        if (Allows(Method_memory_status)) _ = RefreshStatus();
+        _ = Run(async token =>
+        {
+            if (Allows(Method_memory_list)) await ReadRecent([], null, token);
+            if (Allows(Method_memory_status)) await ReadStatus(token);
+        });
     }
 
     internal void Reset()
     {
         viewing?.Cancel(); viewing?.Dispose(); viewing = null;
         confirmation?.Hide();
+        recent = true; refreshPending = false; revision++;
         ClearResults(); sessions.ItemsSource = null; notice.Text = ""; status.Text = "";
         foreach (var input in Content.Children.OfType<TextBox>()) input.Text = "";
         foreach (var input in Content.Children.OfType<ComboBox>()) input.SelectedIndex = input == sessions ? -1 : 0;
@@ -138,7 +158,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         var token = viewing.Token;
         busy = true; notice.Text = ""; Content.IsHitTestVisible = false;
         foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = false;
-        foreach (var panel in new[] { results, detail, editor })
+        foreach (var panel in new[] { results, detail, editor, history })
             foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = false;
         try { await action(token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -147,57 +167,192 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         {
             busy = false; Content.IsHitTestVisible = true;
             foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = true;
-            foreach (var panel in new[] { results, detail, editor })
+            foreach (var panel in new[] { results, detail, editor, history })
                 foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = true;
+            RefreshRecent();
         }
+    }
+
+    internal void Invalidate()
+    {
+        if (viewing is null || !recent || !Allows(Method_memory_list)) return;
+        revision++;
+        cursor = null;
+        next.Visibility = Visibility.Collapsed;
+        refreshPending = true;
+        RefreshRecent();
+    }
+
+    private void RefreshRecent()
+    {
+        if (busy || !refreshPending || viewing is null || !current()) return;
+        refreshPending = false;
+        _ = Run(token => ReadRecent(selectors, null, token));
     }
 
     private Task<JsonElement> Call(string method, object parameters, CancellationToken token) =>
         MemoryBrowser.Call(connection, method, parameters, token);
 
-    private Task RefreshStatus() => Run(async token =>
+    private Task RefreshStatus() => Run(ReadStatus);
+
+    private async Task ReadStatus(CancellationToken token)
     {
         var reply = await Call(Method_memory_status, new { }, token);
         status.Text = "Memory status: " + string.Join(" · ", new[] { reply.String("status"), reply.String("authority") }.OfType<string>());
-    });
+    }
 
     private void CloseEditor() { draft.Text = ""; subject.Text = ""; expected = null; editor.Visibility = Visibility.Collapsed; }
-    private void ClearDetail() { opened = null; detail.Children.Clear(); CloseEditor(); }
-    private void ClearResults() { ClearDetail(); results.Children.Clear(); cursor = null; selectors = []; next.Visibility = Visibility.Collapsed; }
+    private void ClearText() { opened = null; detail.Children.Clear(); CloseEditor(); }
+    private void ClearDetail()
+    {
+        ClearText(); history.Children.Clear(); seenVersions.Clear(); lineage = historyCursor = null;
+        moreVersions.Visibility = Visibility.Collapsed;
+    }
+    private void ClearList()
+    {
+        results.Children.Clear(); seen.Clear(); cursor = null; truncated = false; truncation.Text = "";
+        next.Visibility = Visibility.Collapsed;
+    }
+    private void ClearResults() { ClearDetail(); ClearList(); selectors = []; }
 
     private Task Load(bool search, Dictionary<string, object> parameters, string? page = null) => Run(async token =>
     {
+        recent = !search; refreshPending = false;
+        if (!search) { await ReadRecent(parameters, page, token); return; }
         ClearResults();
         Dictionary<string, object> request = new(parameters) { ["limit"] = 30 };
-        if (page is not null) request["cursor"] = page;
-        var reply = await Call(search ? Method_memory_search : Method_memory_list, request, token);
-        foreach (var row in MemoryBrowser.Rows(reply, search ? "results" : "records").Select(r => MemoryBrowser.Record.Parse(r, search))
-                     .OfType<MemoryBrowser.Record>().DistinctBy(r => r.Id))
+        var reply = await Call(Method_memory_search, request, token);
+        DisplayList(reply, true);
+    });
+
+    private async Task ReadRecent(Dictionary<string, object> filters, string? page, CancellationToken token)
+    {
+        selectors = filters;
+        if (page is null) ClearList();
+        var generation = revision;
+        JsonElement reply;
+        try { reply = await Call(Method_memory_list, MemoryBrowser.Recent(filters, page), token); }
+        catch (GatewayException error) when (page is not null && MemoryBrowser.Stale(error))
         {
-            results.Children.Add(Allows(Method_memory_get) ? Action(row.Name, () => Open(row)) : Text(row.Name));
+            await ReadRecent(filters, null, token);
+            return;
+        }
+        if (generation != revision) return;
+        DisplayList(reply, false);
+    }
+
+    private void DisplayList(JsonElement reply, bool search)
+    {
+        foreach (var row in MemoryBrowser.Rows(reply, search ? "results" : "records").Select(r => MemoryBrowser.Record.Parse(r, search))
+                     .OfType<MemoryBrowser.Record>().Where(r => seen.Add(r.Id)))
+        {
+            results.Children.Add(Allows(Method_memory_get) && Allows(Method_memory_graph_get) ? Action(row.Name, () => Open(row)) : Text(row.Name));
             if (row.Metadata.Length != 0) results.Children.Add(Text(row.Metadata));
             results.Children.Add(Text(row.Summary));
         }
-        selectors = parameters; cursor = search ? null : reply.String("nextCursor");
+        cursor = search ? null : reply.String("nextCursor");
         next.Visibility = cursor is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         if (results.Children.Count == 0) notice.Text = "No memories found.";
-        else if (reply.At("truncated").ValueKind == JsonValueKind.True) notice.Text = "Results are truncated. Narrow the filters.";
-    });
+        truncated |= reply.At("truncated").ValueKind == JsonValueKind.True;
+        if (truncated) truncation.Text = "Results are truncated. Narrow the filters.";
+    }
 
     private Task Open(MemoryBrowser.Record row) => Run(async token =>
     {
         ClearDetail();
-        var reply = await Call(Method_memory_get, new { reference = row.Reference }, token);
+        await ReadHistory("record", row.Id, null, token);
+        if (lineage is { } id) await OpenHead(id, token);
+        else notice.Text = "Record unavailable.";
+    });
+
+    private async Task ReadHistory(string kind, string id, string? page, CancellationToken token)
+    {
+        if (page is null)
+        {
+            history.Children.Clear(); seenVersions.Clear(); historyCursor = null;
+            moreVersions.Visibility = Visibility.Collapsed;
+        }
+        Dictionary<string, object> request = new() { ["root"] = new { kind, id }, ["history"] = true, ["limit"] = 30 };
+        if (page is not null) request["cursor"] = page;
+        JsonElement reply;
+        try { reply = await Call(Method_memory_graph_get, request, token); }
+        catch (GatewayException error) when (page is not null && MemoryBrowser.Stale(error))
+        {
+            await ReadHistory(kind, id, null, token);
+            return;
+        }
+        var nodes = MemoryBrowser.Rows(reply, "nodes").Select(node => node.At("record")).ToArray();
+        lineage = kind == "lineage" ? id : nodes.Select(node => node.String("lineageId")).OfType<string>().FirstOrDefault();
+        if (lineage is { } root)
+        {
+            if (page is null)
+            {
+                history.Children.Add(Text("Version history"));
+                history.Children.Add(Action("Open current version", () => Run(ct => OpenHead(root, ct))));
+            }
+            foreach (var version in nodes.Select(node => MemoryBrowser.Record.Parse(node, false))
+                         .OfType<MemoryBrowser.Record>().Where(row => seenVersions.Add(row.Id)))
+            {
+                history.Children.Add(Action($"{version.Name} ({version.Id})", () => Run(async ct =>
+                {
+                    ClearText();
+                    var head = await Head(root, ct);
+                    var currentVersion = MemoryBrowser.Record.Parse(head, false);
+                    await ReadText(currentVersion is { } currentRow && currentRow.Id == version.Id ? currentRow : version,
+                        currentVersion?.Id != version.Id, head, ct);
+                })));
+            }
+        }
+        historyCursor = reply.String("nextCursor");
+        moreVersions.Visibility = historyCursor is null ? Visibility.Collapsed : Visibility.Visible;
+        if (reply.At("truncated").ValueKind == JsonValueKind.True && page is null) history.Children.Add(Text("Version history is truncated."));
+    }
+
+    private async Task<JsonElement> Head(string lineageId, CancellationToken token)
+    {
+        var reply = await Call(Method_memory_graph_get, new { root = new { kind = "lineage", id = lineageId }, limit = 1 }, token);
+        return MemoryBrowser.Rows(reply, "nodes").FirstOrDefault(node => node.String("kind") == "lineage" && node.String("id") == lineageId).At("record");
+    }
+
+    private async Task OpenHead(string id, CancellationToken token)
+    {
+        ClearText();
+        var head = await Head(id, token);
+        if (MemoryBrowser.Record.Parse(head, false) is not { } row) { notice.Text = "Current record unavailable."; return; }
+        await ReadText(row, false, head, token);
+    }
+
+    private async Task ReadText(MemoryBrowser.Record row, bool historical, JsonElement head, CancellationToken token)
+    {
+        Dictionary<string, object> request = new() { ["reference"] = row.Reference };
+        if (historical) request["history"] = true;
+        var reply = await Call(Method_memory_get, request, token);
         if (reply.String("status") != "ok" || reply.At("reference").String("id") != row.Id || reply.String("text") is not { } text)
-        { notice.Text = "The current record is unavailable. Browse or search again."; return; }
-        detail.Children.Add(Text(row.Name)); detail.Children.Add(Text(text));
+        { notice.Text = "Record unavailable. Browse or search again."; return; }
+        detail.Children.Add(Text(historical ? $"Historical version: {row.Name}" : $"Current record: {row.Name}"));
+        detail.Children.Add(Text(text));
         var target = new MemoryBrowser.ForgetTarget(row.Id, row.Name, reply.At("reference").String("revision"), reply.String("agentId"));
         opened = target;
         if (Allows(Method_memory_record_forget)) detail.Children.Add(Action("Forget record…", () => ConfirmForget(target)));
         if (reply.At("truncated").ValueKind == JsonValueKind.True || reply.At("nextFrom").ValueKind != JsonValueKind.Undefined)
             detail.Children.Add(Text("Text is truncated; editing is unavailable."));
-        else if (Allows(Method_memory_put)) detail.Children.Add(Action("Edit text", () => { Edit(row.Id, text); return Task.CompletedTask; }));
-    });
+        else if (!historical && Allows(Method_memory_put))
+        {
+            detail.Children.Add(Action("Edit text", () => { Edit(row.Id, text); return Task.CompletedTask; }));
+            var pin = head.At("pinned").ValueKind;
+            if (pin is JsonValueKind.True or JsonValueKind.False)
+            {
+                bool pinned = pin == JsonValueKind.True;
+                var toggle = new Button { Content = pinned ? "Unpin" : "Pin" };
+                toggle.Click += async (_, _) => await Run(async ct =>
+                {
+                    await MemoryBrowser.Pin(connection, row.Id, text, !pinned, ct);
+                    pinned = !pinned; toggle.Content = pinned ? "Unpin" : "Pin";
+                });
+                detail.Children.Add(toggle);
+            }
+        }
+    }
 
     private void Edit(string? id, string text)
     {
