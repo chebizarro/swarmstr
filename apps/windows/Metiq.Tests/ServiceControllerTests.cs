@@ -27,6 +27,19 @@ public sealed class ServiceControllerTests
     }
 
     [Fact]
+    public async Task LimitedTokenRefusalRemainsActionableWithoutReconciliation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        f.Mode("limited-token-refusal");
+        var result = await f.Controller.CallAsync(Operation.Start);
+        Assert.Equal(new Result(Outcome.NeedsLimitedToken), result);
+        Assert.Contains("standard account", result.Message);
+        Assert.DoesNotContain("private fixture diagnostic", result.Message);
+        Assert.Equal(["start"], f.Calls());
+    }
+
+    [Fact]
     public async Task UnknownOutcomeChecksStatusWithoutReplayingAndFencesFurtherMutations()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -153,6 +166,10 @@ public sealed class ServiceControllerTests
                 }
                 if ($mode -eq 'all' -or ($mode -eq 'malformed' -and $op -ne 'status')) { 'malformed'; exit 0 }
                 if ($mode -eq 'crash' -and $op -ne 'status') { Stop-Process -Id $PID -Force; exit 13 }
+                if ($mode -eq 'limited-token-refusal' -and $op -eq 'start') {
+                    '{"schema_version":1,"operation":"start","mode":"user-task","ok":false,"error_code":"user-task-needs-limited-token","error":"private fixture diagnostic"}'
+                    exit 1
+                }
                 $state = [IO.File]::ReadAllText("$pwd\state")
                 if ($op -in 'start','restart') {
                     $state = 'running'

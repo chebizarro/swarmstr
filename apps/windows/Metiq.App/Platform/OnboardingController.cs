@@ -149,7 +149,14 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
                     ?? throw new IOException("Registration unconfirmed.");
             cancel.Token.ThrowIfCancellationRequested();
             if (state != "running")
-                _ = await service.CallAsync(ServiceController.Operation.Start, cancel.Token);
+            {
+                var start = await service.CallAsync(ServiceController.Operation.Start, cancel.Token);
+                if (start.Outcome == ServiceController.Outcome.NeedsLimitedToken)
+                {
+                    notice = "Setup is committed. " + start.Message;
+                    return;
+                }
+            }
             if ((await service.CallAsync(ServiceController.Operation.Status, cancel.Token)).State != "running")
                 throw new IOException("Service launch not confirmed.");
             var reply = await AskAsync("authenticate", seed: credential.Seed, token: credential.Token, serviceRunning: true);

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,6 +28,7 @@ var errForeignTask = errors.New("refusing foreign Metiq user task registration")
 type userTask struct {
 	name, sid, home string
 	scheduler       func(context.Context, taskRequest) (taskRecord, error)
+	checkLaunch     func() error
 	awaitWorker     func(context.Context, string, func() error) error
 }
 
@@ -56,7 +58,47 @@ func NewUserTask(home string) (Backend, error) {
 		return nil, ErrUserTaskHome
 	}
 	sid := user.User.Sid.String()
-	return &userTask{name: "Metiqd-" + sid, sid: sid, home: home, scheduler: runTaskScheduler}, nil
+	return &userTask{name: "Metiqd-" + sid, sid: sid, home: home, scheduler: runTaskScheduler, checkLaunch: checkUserTaskLaunchToken}, nil
+}
+
+const tokenElevationTypeDefault = 1 // TOKEN_ELEVATION_TYPE::TokenElevationTypeDefault (no linked token)
+
+func userTaskLaunchTokenAllowed(elevated bool, elevationType uint32) bool {
+	return !elevated || elevationType != tokenElevationTypeDefault
+}
+
+func checkUserTaskLaunchToken() error {
+	// Use the interactive shell's effective logon token, not a registry
+	// setting awaiting reboot or the token of an SSH/RunAs CLI. If this
+	// session has no matching shell, let Scheduler and the worker enforce it.
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	shell, _, _ := user32.NewProc("GetShellWindow").Call()
+	if shell == 0 {
+		return nil
+	}
+	var pid uint32
+	_, _, _ = user32.NewProc("GetWindowThreadProcessId").Call(shell, uintptr(unsafe.Pointer(&pid)))
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token) != nil {
+		return nil
+	}
+	defer token.Close()
+	shellUser, err := token.GetTokenUser()
+	currentUser, currentErr := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || currentErr != nil || !shellUser.User.Sid.Equals(currentUser.User.Sid) {
+		return nil
+	}
+	var elevationType, size uint32
+	if windows.GetTokenInformation(token, windows.TokenElevationType, (*byte)(unsafe.Pointer(&elevationType)), uint32(unsafe.Sizeof(elevationType)), &size) == nil &&
+		!userTaskLaunchTokenAllowed(token.IsElevated(), elevationType) {
+		return ErrUserTaskNeedsLimitedToken
+	}
+	return nil
 }
 
 func runTaskScheduler(ctx context.Context, req taskRequest) (taskRecord, error) {
@@ -169,6 +211,11 @@ func (b *userTask) start(ctx context.Context, afterStop bool) error {
 		return errors.New("user task is still active in Task Scheduler; query status before retrying")
 	}
 	if !active {
+		if !afterStop && b.checkLaunch != nil {
+			if err := b.checkLaunch(); err != nil {
+				return err
+			}
+		}
 		if err := checkState(b.home); err != nil {
 			return err
 		}
@@ -234,7 +281,22 @@ func (b *userTask) stop(ctx context.Context, t taskRecord) error {
 }
 
 func (b *userTask) Restart(ctx context.Context) error {
-	if err := b.Stop(ctx); err != nil {
+	t, err := b.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if t.XML == "" {
+		return errors.New("user task is not installed")
+	}
+	if t.State == 1 {
+		return errors.New("user task is disabled in Task Scheduler")
+	}
+	if b.checkLaunch != nil {
+		if err := b.checkLaunch(); err != nil {
+			return err
+		}
+	}
+	if err := b.stop(ctx, t); err != nil {
 		return err
 	}
 	return b.start(ctx, true)
