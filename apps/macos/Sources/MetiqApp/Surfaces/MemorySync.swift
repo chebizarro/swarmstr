@@ -109,6 +109,9 @@ struct MemorySyncView: View {
     @State private var remove = false
     @State private var removing = false
     @State private var notice = ""
+    @State private var wizard = false
+    @State private var signerMode = true
+    @State private var compareAccepted = false
 
     var body: some View {
         Form {
@@ -122,47 +125,23 @@ struct MemorySyncView: View {
                     ForEach(["held", "staged", "sealed", "unpublished", "unverified", "signer"], id: \.self) { key in
                         if let count = status[key]?.integer { LabeledContent(key.capitalized, value: "\(count)") }
                     }
-                    ForEach(Array((status["relays"]?.array ?? []).enumerated()), id: \.offset) { _, row in
-                        LabeledContent(row["url"]?.string ?? "Relay", value: relayHealth(row))
+                    if let relays = status["relays"]?.array, !relays.isEmpty {
+                        DisclosureGroup("Relay Details") {
+                            ForEach(Array(relays.enumerated()), id: \.offset) { _, row in
+                                LabeledContent(row["url"]?.string ?? "Relay", value: relayHealth(row))
+                            }
+                        }
                     }
                 }
                 Button("Refresh Status and Key Copies") { Task { await refresh() } }
             }
-            if paired {
-                Section("Connect a Signer") {
-                    SecureField("Bunker URI", text: $signer)
-                    Button("Connect") { let uri = signer; signer = ""; start(.method_memory_sync_connect_start, ["signerUri": .string(uri)]) }
-                        .disabled(!signer.hasPrefix("bunker://"))
-                    Button("Show Signer QR Code") { start(.method_memory_sync_connect_start) }
-                }.disabled(busy || removing)
-                Section("Copy a Key") {
-                    if status?["keyHolder"]?.string == "local" {
-                        Button("Show Key Copy QR Code") { start(.method_memory_sync_pair_start) }
-                    }
-                    SecureField("Key Copy Invitation", text: $invitation)
-                    Button("Read QR Image…") { scan = true }
-                    Button("Accept Key Copy") { let uri = invitation; invitation = ""; start(.method_memory_sync_pair_accept, ["uri": .string(uri)]) }
-                        .disabled(!invitation.hasPrefix("nostrpair://"))
-                }.disabled(busy || removing)
-            }
-            if current {
-                Section("Progress") {
-                    Text(ceremony.message)
-                    if let uri = ceremony.uri {
-                        if let qr = Self.qrImage(uri) {
-                            Image(decorative: qr, scale: 1).interpolation(.none)
-                                .resizable().frame(width: 296, height: 296).accessibilityLabel("Pairing invitation QR code")
-                        }
-                        Text(uri).textSelection(.enabled)
-                    }
-                    ForEach(Array(ceremony.relays.enumerated()), id: \.offset) { _, relay in Text(relay) }
-                    if ceremony.ignored > 0 { Text("Ignored later offers: \(ceremony.ignored)") }
-                    if let code = ceremony.code {
-                        Text(code).font(.title.monospacedDigit()).textSelection(.enabled)
-                        SecureField("Passphrase", text: $passphrase)
-                        Button("Codes Match") { confirm(true) }.disabled(passphrase.isEmpty)
-                        Button("Codes Do Not Match") { confirm(false) }
-                    }
+            if paired || current {
+                Section("Add a Device") {
+                    if current && !ceremony.message.isEmpty { Text(ceremony.message) }
+                    Button(busy ? "Show Pairing Progress…" : "Set Up Memory Sync…") {
+                        compareAccepted = false
+                        wizard = true
+                    }.disabled(removing)
                 }
             }
             if let devices {
@@ -182,12 +161,85 @@ struct MemorySyncView: View {
             }
             if !notice.isEmpty { Text(notice) }
         }.formStyle(.grouped)
+            .sheet(isPresented: $wizard, onDismiss: clearInputs) { pairingSheet }
             .task(id: fence) { await refresh() }
             .onChange(of: ceremony.active) { _, active in
                 if current && !active { Task { await refresh() } }
             }
-            .onChange(of: ceremony.code) { _, code in if code == nil { passphrase = "" } }
-            .onDisappear { passphrase = ""; signer = ""; invitation = "" }
+            .onChange(of: ceremony.code) { _, _ in passphrase = ""; compareAccepted = false }
+            .onDisappear(perform: clearInputs)
+            .confirmationDialog("Disconnect Memory Sync?", isPresented: $remove) {
+                Button("Disconnect", role: .destructive) { disconnect() }
+            } message: { Text(Self.removal) }
+    }
+
+    private func clearInputs() { passphrase = ""; signer = ""; invitation = ""; compareAccepted = false }
+
+    private var pairingSheet: some View {
+        VStack(spacing: 0) {
+            Form {
+                if paired && !busy {
+                    Section("1. Choose a Pairing Method") {
+                        Picker("Pairing Method", selection: $signerMode) {
+                            Text("Connect a Signer").tag(true)
+                            Text("Copy a Key").tag(false)
+                        }.pickerStyle(.segmented)
+                    }
+                }
+                if paired && !busy && signerMode {
+                    Section("2. Connect a Signer") {
+                    SecureField("Bunker URI", text: $signer)
+                    Button("Connect") { let uri = signer; signer = ""; start(.method_memory_sync_connect_start, ["signerUri": .string(uri)]) }
+                        .disabled(!signer.hasPrefix("bunker://"))
+                    Button("Show Signer QR Code") { start(.method_memory_sync_connect_start) }
+                    }.disabled(removing)
+                }
+                if paired && !busy && !signerMode {
+                    Section("2. Copy a Key") {
+                    if status?["keyHolder"]?.string == "local" {
+                        Button("Show Key Copy QR Code") { start(.method_memory_sync_pair_start) }
+                    }
+                    SecureField("Key Copy Invitation", text: $invitation)
+                    Button("Read QR Image…") { scan = true }
+                    Button("Accept Key Copy") { let uri = invitation; invitation = ""; start(.method_memory_sync_pair_accept, ["uri": .string(uri)]) }
+                        .disabled(!invitation.hasPrefix("nostrpair://"))
+                    }.disabled(removing)
+                }
+                if current {
+                    Section(busy ? (ceremony.code == nil ? "2. Pairing Progress" : "3. Compare Codes") : "Pairing Result") {
+                    Text(ceremony.message)
+                    if let uri = ceremony.uri {
+                        if let qr = Self.qrImage(uri) {
+                            Image(decorative: qr, scale: 1).interpolation(.none)
+                                .resizable().frame(width: 296, height: 296).accessibilityLabel("Pairing invitation QR code")
+                        }
+                        Text(uri).textSelection(.enabled)
+                    }
+                        if !ceremony.relays.isEmpty || ceremony.ignored > 0 {
+                            DisclosureGroup("Pairing Details") {
+                                ForEach(Array(ceremony.relays.enumerated()), id: \.offset) { _, relay in Text(relay) }
+                                if ceremony.ignored > 0 { Text("Ignored later offers: \(ceremony.ignored)") }
+                            }
+                        }
+                        if let code = ceremony.code {
+                            Text(code).font(.largeTitle.monospacedDigit()).textSelection(.enabled)
+                                .accessibilityLabel("Comparison code \(code)")
+                            if compareAccepted {
+                                SecureField("4. Passphrase", text: $passphrase)
+                                Button("Confirm Key Copy") { confirm(true) }.disabled(passphrase.isEmpty)
+                            } else { Button("Codes Match") { compareAccepted = true } }
+                            Button("Codes Do Not Match", role: .destructive) { confirm(false) }
+                        }
+                    }
+                }
+                if !notice.isEmpty { Text(notice) }
+            }.formStyle(.grouped)
+            Divider()
+            HStack {
+                Spacer()
+                Button(busy ? "Close" : "Done") { wizard = false }.keyboardShortcut(.cancelAction)
+            }.padding(12)
+        }.frame(minWidth: 450, idealWidth: 510, minHeight: 490)
             .fileImporter(isPresented: $scan, allowedContentTypes: [.image]) { result in
                 do {
                     let url = try result.get()
@@ -201,9 +253,6 @@ struct MemorySyncView: View {
                     invitation = found[0]; notice = "QR invitation loaded."
                 } catch { notice = "Could not read the QR image." }
             }
-            .confirmationDialog("Disconnect Memory Sync?", isPresented: $remove) {
-                Button("Disconnect", role: .destructive) { disconnect() }
-            } message: { Text(Self.removal) }
     }
 
     static let removal = "The device keeps memory already synced. Revoke signer access in the signer, especially if logout is unconfirmed. Key copies cannot be revoked; rotate the agent key to invalidate them."

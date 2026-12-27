@@ -8,6 +8,9 @@
 typedef struct {
     GtkWidget *root, *status, *devices, *notice, *progress, *qr, *uri, *signer, *invite;
     GtkWidget *signer_group, *pair_group, *copy, *compare, *code, *pass, *yes, *remove;
+    GtkWidget *methods, *method_switcher, *progress_page, *progress_group, *details, *details_text, *relay_details, *relay_text;
+    GtkWidget *accept_code;
+    gboolean compared;
     AppController *controller;
     AppFence fence;
     guint epoch, operation;
@@ -44,8 +47,12 @@ static GtkWidget *text(GtkWidget *box, const char *value)
 static GtkWidget *group(GtkWidget *parent, const char *heading)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_box_append(GTK_BOX(parent), box);
-    if (heading) gtk_widget_add_css_class(text(box, heading), "heading");
+    if (heading) {
+        GtkWidget *prefs = adw_preferences_group_new();
+        adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(prefs), heading);
+        adw_preferences_group_add(ADW_PREFERENCES_GROUP(prefs), box);
+        gtk_box_append(GTK_BOX(parent), prefs);
+    } else gtk_box_append(GTK_BOX(parent), box);
     return box;
 }
 static GtkWidget *button(Page *p, GtkWidget *box, const char *title, GCallback callback)
@@ -60,15 +67,20 @@ static void render(Page *p, const char *message)
 {
     if (message) { g_free(p->message); p->message = g_strdup(message); }
     {
-        g_autoptr(GString) detail = g_string_new(p->message);
+        g_autoptr(GString) detail = g_string_new(NULL);
         size_t i; json_t *relay;
         json_array_foreach(p->relays, i, relay)
-            if (json_is_string(relay)) g_string_append_printf(detail, "\n%s", json_string_value(relay));
-        if (p->ignored > 0) g_string_append_printf(detail, "\nIgnored later offers: %" JSON_INTEGER_FORMAT, p->ignored);
-        label(p->progress, detail->str);
+            if (json_is_string(relay)) g_string_append_printf(detail, "%s%s", detail->len ? "\n" : "", json_string_value(relay));
+        if (p->ignored > 0) g_string_append_printf(detail, "%sIgnored later offers: %" JSON_INTEGER_FORMAT, detail->len ? "\n" : "", p->ignored);
+        label(p->details_text, detail->str);
+        gtk_widget_set_visible(p->details, detail->len > 0);
+        label(p->progress, p->message);
+        gtk_widget_set_visible(p->progress_group, p->message && *p->message);
+        adw_status_page_set_title(ADW_STATUS_PAGE(p->progress_page), p->active ?
+            (p->shown && !p->answered ? "3. Compare Codes" : "2. Pairing Progress") : "Pairing Result");
     }
-    gtk_widget_set_visible(p->signer_group, pairing(p));
-    gtk_widget_set_visible(p->pair_group, pairing(p));
+    gtk_widget_set_visible(p->method_switcher, pairing(p) && !p->active);
+    gtk_widget_set_visible(p->methods, pairing(p) && !p->active);
     gtk_widget_set_visible(p->copy, p->local);
     gtk_widget_set_sensitive(p->signer_group, !p->active && !p->removing);
     gtk_widget_set_sensitive(p->pair_group, !p->active && !p->removing);
@@ -78,9 +90,13 @@ static void render(Page *p, const char *message)
     gtk_widget_set_visible(p->uri, *gtk_label_get_text(GTK_LABEL(p->uri)) != '\0');
     gtk_widget_set_visible(p->compare, p->shown && !p->answered);
     if (!p->shown || p->answered) {
+        p->compared = FALSE;
         gtk_editable_set_text(GTK_EDITABLE(p->pass), "");
         label(p->code, NULL);
     }
+    gtk_widget_set_visible(p->pass, p->compared);
+    gtk_widget_set_visible(p->yes, p->compared);
+    gtk_widget_set_visible(p->accept_code, !p->compared);
 }
 static void clear_invitation(Page *p)
 {
@@ -133,6 +149,10 @@ static void apply_event(Page *p, const json_t *event)
     } else if (!g_strcmp0(state, "compare") && !p->answered && !strcmp(p->kind, "pair")) {
         const char *code = app_string(event, "code");
         if (!code || strlen(code) != 6 || strspn(code, "0123456789") != 6) { render(p, NULL); return; }
+        if (g_strcmp0(p->shown, code)) {
+            p->compared = FALSE;
+            gtk_editable_set_text(GTK_EDITABLE(p->pass), "");
+        }
         g_free(p->shown); p->shown = g_strdup(code);
         label(p->code, code);
         render(p, "Compare this code on both devices.");
@@ -173,10 +193,11 @@ static void show_status(Page *p, const json_t *data)
         json_t *value = json_object_get(data, key);
         if (json_is_integer(value)) g_string_append_printf(info, "\n%s: %" JSON_INTEGER_FORMAT, keys[i], json_integer_value(value));
     }
+    g_autoptr(GString) relay_info = g_string_new(NULL);
     size_t i; json_t *relay;
     json_array_foreach(json_object_get(data, "relays"), i, relay) {
         const char *url = app_string(relay, "url"), *reason = app_string(relay, "reason");
-        g_string_append_printf(info, "\n%s · %s · %s%s%s%s%s%s", url ? url : "Relay",
+        g_string_append_printf(relay_info, "%s%s · %s · %s%s%s%s%s%s", relay_info->len ? "\n" : "", url ? url : "Relay",
             flag(relay, "connected") ? "Connected" : "Offline",
             flag(relay, "authenticated") ? "Authenticated" : "Not authenticated",
             flag(relay, "negentropy") ? " · Reconciliation available" : "",
@@ -184,6 +205,8 @@ static void show_status(Page *p, const json_t *data)
             reason ? " · " : "", reason ? reason : "");
     }
     label(p->status, info->str);
+    label(p->relay_text, relay_info->str);
+    gtk_widget_set_visible(p->relay_details, relay_info->len > 0);
 }
 static void show_devices(Page *p, const json_t *data)
 {
@@ -302,13 +325,21 @@ static void confirm(GtkButton *button, Page *p)
     gboolean matches = GTK_WIDGET(button) == p->yes;
     if (!p->active || !p->id || !p->shown || p->answered) return;
     const char *pass = gtk_editable_get_text(GTK_EDITABLE(p->pass));
-    if (matches && !*pass) return;
+    if (matches && (!p->compared || !*pass)) return;
     json_t *params = json_pack("{s:s,s:b,s:s}", "pairingId", p->id, "matches", matches, "passphrase", matches ? pass : "");
     p->answered = TRUE;
     clear_invitation(p);
     render(p, matches ? "Waiting for confirmation on both devices…" : "Ending the copy…");
     call(p, METHOD(pair_confirm), params);
 }
+static void accept_code(GtkButton *unused G_GNUC_UNUSED, Page *p)
+{
+    if (!p->active || !p->shown || p->answered) return;
+    p->compared = TRUE;
+    render(p, NULL);
+    gtk_widget_grab_focus(p->pass);
+}
+
 static void pass_changed(GtkEditable *field, Page *p) { gtk_widget_set_sensitive(p->yes, *gtk_editable_get_text(field) != '\0'); }
 
 static char *scan_qr(GFile *file)
@@ -396,19 +427,41 @@ GtkWidget *memory_sync_page(void)
     Page *p = g_new0(Page, 1);
     p->early = json_array();
     p->opened = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    p->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
+    p->root = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(p->root), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     g_object_set_data_full(G_OBJECT(p->root), "memory-sync", p, free_page);
-    GtkWidget *status = group(p->root, "Sync Status");
+    GtkWidget *clamp = adw_clamp_new(), *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(p->root), clamp);
+    adw_clamp_set_child(ADW_CLAMP(clamp), content);
+    GtkWidget *status = group(content, "Sync Status");
     p->status = text(status, NULL);
     button(p, status, "_Refresh Status and Key Copies", G_CALLBACK(refresh_clicked));
-    p->signer_group = group(p->root, "Connect a Signer");
+    p->relay_details = gtk_expander_new("Relay Details");
+    GtkWidget *relay_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    p->relay_text = text(relay_box, NULL);
+    gtk_expander_set_child(GTK_EXPANDER(p->relay_details), relay_box);
+    gtk_widget_set_visible(p->relay_details, FALSE);
+    gtk_box_append(GTK_BOX(status), p->relay_details);
+    p->methods = gtk_stack_new();
+    gtk_stack_set_vhomogeneous(GTK_STACK(p->methods), FALSE);
+    p->method_switcher = gtk_stack_switcher_new();
+    gtk_widget_set_halign(p->method_switcher, GTK_ALIGN_CENTER);
+    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(p->method_switcher), GTK_STACK(p->methods));
+    gtk_accessible_update_property(GTK_ACCESSIBLE(p->method_switcher), GTK_ACCESSIBLE_PROPERTY_LABEL, "Choose a pairing method", -1);
+    gtk_box_append(GTK_BOX(content), p->method_switcher);
+    gtk_box_append(GTK_BOX(content), p->methods);
+    GtkWidget *signer_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_stack_add_titled(GTK_STACK(p->methods), signer_page, "signer", "Connect a Signer");
+    p->signer_group = group(signer_page, "1. Connect a Signer");
     p->signer = gtk_password_entry_new();
     g_object_set(p->signer, "placeholder-text", "Bunker URI", NULL);
     gtk_accessible_update_property(GTK_ACCESSIBLE(p->signer), GTK_ACCESSIBLE_PROPERTY_LABEL, "Bunker URI", -1);
     gtk_box_append(GTK_BOX(p->signer_group), p->signer);
     start_button(p, p->signer_group, "_Connect Signer", METHOD(connect_start), "signerUri", p->signer, NULL);
     start_button(p, p->signer_group, "Show _Signer QR Code", METHOD(connect_start), NULL, NULL, NULL);
-    p->pair_group = group(p->root, "Copy a Key");
+    GtkWidget *copy_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_stack_add_titled(GTK_STACK(p->methods), copy_page, "copy", "Copy a Key");
+    p->pair_group = group(copy_page, "1. Copy a Key");
     start_button(p, p->pair_group, "Show _Key Copy QR Code", METHOD(pair_start), NULL, NULL, &p->copy);
     p->invite = gtk_password_entry_new();
     g_object_set(p->invite, "placeholder-text", "Key Copy Invitation", NULL);
@@ -416,27 +469,39 @@ GtkWidget *memory_sync_page(void)
     gtk_box_append(GTK_BOX(p->pair_group), p->invite);
     button(p, p->pair_group, "Read QR _Image…", G_CALLBACK(scan));
     start_button(p, p->pair_group, "_Accept Key Copy", METHOD(pair_accept), "uri", p->invite, NULL);
-    p->progress = text(p->root, NULL);
+    GtkWidget *progress_box = p->progress_group = group(content, NULL);
+    p->progress_page = adw_status_page_new();
+    gtk_widget_add_css_class(p->progress_page, "compact");
+    gtk_box_append(GTK_BOX(progress_box), p->progress_page);
+    p->progress = text(progress_box, NULL);
     p->qr = gtk_picture_new();
     gtk_picture_set_alternative_text(GTK_PICTURE(p->qr), "Pairing invitation QR code");
-    gtk_widget_set_halign(p->qr, GTK_ALIGN_START);
-    gtk_box_append(GTK_BOX(p->root), p->qr);
-    p->uri = text(p->root, NULL);
-    p->compare = group(p->root, NULL);
+    gtk_widget_set_size_request(p->qr, 228, 228);
+    gtk_widget_set_halign(p->qr, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(progress_box), p->qr);
+    p->uri = text(progress_box, NULL);
+    p->details = gtk_expander_new("Pairing Details");
+    GtkWidget *details_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    p->details_text = text(details_box, NULL);
+    gtk_expander_set_child(GTK_EXPANDER(p->details), details_box);
+    gtk_box_append(GTK_BOX(progress_box), p->details);
+    p->compare = group(progress_box, NULL);
     p->code = text(p->compare, NULL);
     gtk_widget_add_css_class(p->code, "title-1");
+    p->accept_code = button(p, p->compare, "Codes _Match", G_CALLBACK(accept_code));
     p->pass = gtk_password_entry_new();
-    g_object_set(p->pass, "placeholder-text", "Passphrase", NULL);
+    g_object_set(p->pass, "placeholder-text", "4. Enter Passphrase", NULL);
     gtk_accessible_update_property(GTK_ACCESSIBLE(p->pass), GTK_ACCESSIBLE_PROPERTY_LABEL, "Passphrase", -1);
     gtk_box_append(GTK_BOX(p->compare), p->pass);
-    p->yes = button(p, p->compare, "Codes _Match", G_CALLBACK(confirm));
+    p->yes = button(p, p->compare, "_Confirm Key Copy", G_CALLBACK(confirm));
     gtk_widget_set_sensitive(p->yes, FALSE);
     g_signal_connect(p->pass, "changed", G_CALLBACK(pass_changed), p);
     button(p, p->compare, "Codes Do _Not Match", G_CALLBACK(confirm));
-    p->devices = text(group(p->root, "Key Copies"), NULL);
-    text(p->root, removal);
-    p->remove = button(p, p->root, "_Disconnect Memory Sync…", G_CALLBACK(disconnect_clicked));
-    p->notice = text(p->root, NULL);
+    p->devices = text(group(content, "Key Copies"), NULL);
+    GtkWidget *remove = group(content, "Removal");
+    text(remove, removal);
+    p->remove = button(p, remove, "_Disconnect Memory Sync…", G_CALLBACK(disconnect_clicked));
+    p->notice = text(content, NULL);
     render(p, "");
     return p->root;
 }
@@ -450,6 +515,7 @@ void memory_sync_bind(GtkWidget *root, AppController *controller, gboolean visib
         g_clear_pointer(&p->relays, json_decref);
         finish(p, "");
         label(p->status, NULL); label(p->devices, NULL); label(p->notice, NULL);
+        label(p->relay_text, NULL); gtk_widget_set_visible(p->relay_details, FALSE);
         gtk_editable_set_text(GTK_EDITABLE(p->signer), ""); gtk_editable_set_text(GTK_EDITABLE(p->invite), "");
     }
     if (visible) refresh(p);

@@ -366,12 +366,17 @@ static void library_memory_tab(Page *page)
         g_object_unref(child);
     }
     page->library_tabs = gtk_stack_new();
+    gtk_widget_set_vexpand(page->root, TRUE);
+    gtk_widget_set_vexpand(page->library_tabs, TRUE);
     gtk_stack_set_vhomogeneous(GTK_STACK(page->library_tabs), FALSE);
     page->library_switcher = gtk_stack_switcher_new();
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(page->library_switcher), GTK_STACK(page->library_tabs));
     gtk_box_append(GTK_BOX(page->root), page->library_switcher);
     gtk_box_append(GTK_BOX(page->root), page->library_tabs);
-    gtk_stack_add_titled(GTK_STACK(page->library_tabs), artifacts, "artifacts", "Artifacts");
+    GtkWidget *artifact_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(artifact_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(artifact_scroll), artifacts);
+    gtk_stack_add_titled(GTK_STACK(page->library_tabs), artifact_scroll, "artifacts", "Artifacts");
     page->memory = memory_page();
     gtk_widget_set_visible(page->memory, FALSE);
     gtk_widget_set_visible(page->library_switcher, FALSE);

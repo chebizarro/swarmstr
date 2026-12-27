@@ -11,7 +11,17 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
 {
     private readonly TextBlock notice = Text("");
     private readonly TextBlock status = Text("");
-    private readonly StackPanel results = new() { Spacing = 8 };
+    private readonly ListView results = new() { SelectionMode = ListViewSelectionMode.Single };
+    private readonly StackPanel recordTools = new() { Spacing = 8 };
+    private readonly StackPanel recordDetails = new() { Spacing = 12 };
+    private readonly StackPanel recordActions = new() { Spacing = 8 };
+    private readonly StackPanel browseFilters = new() { Spacing = 6 }, sessionFields = new() { Spacing = 8 };
+    private AutoSuggestBox? searchBox;
+    private readonly TextBlock noRecords = Text("No memories found. Browse recent records or try a different search.");
+    private readonly TextBlock noDetail = Text("Select a memory to read its text and version history.");
+    private readonly ProgressBar loading = new() { IsIndeterminate = true, Visibility = Visibility.Collapsed };
+    private readonly Pivot views = new();
+    private PivotItem? recordsTab;
     private readonly StackPanel detail = new() { Spacing = 8 };
     private readonly StackPanel editor = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBox draft = new() { Header = "Memory text", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 100 };
@@ -31,7 +41,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private readonly Button moreVersions = new() { Content = "More versions", Visibility = Visibility.Collapsed };
     private string? lineage, historyCursor;
     private long revision;
-    internal StackPanel Content { get; } = new() { Spacing = 10 };
+    internal Grid Content { get; } = new() { RowSpacing = 8 };
     private bool Allows(string method) => MemoryBrowser.Allows(connection, method);
     private static TextBlock Text(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
     private static Button Action(string title, Func<Task> action)
@@ -46,29 +56,82 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     };
     private static string FilterValue(ComboBox combo) => combo.SelectedIndex > 0 ? (string)combo.SelectedItem : "";
 
+    private static ScrollViewer Scroll(UIElement body) => new()
+        { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+    private static Grid TwoPane(FrameworkElement first, FrameworkElement second, double firstWeight)
+    {
+        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
+        grid.Children.Add(first);
+        grid.Children.Add(second);
+        void Layout(bool stacked)
+        {
+            grid.RowDefinitions.Clear(); grid.ColumnDefinitions.Clear();
+            var one = new GridLength(1, GridUnitType.Star);
+            var weight = new GridLength(firstWeight, GridUnitType.Star);
+            if (stacked)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = weight });
+                grid.RowDefinitions.Add(new RowDefinition { Height = one });
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = weight });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = one });
+            }
+            Grid.SetRow(second, stacked ? 1 : 0);
+            Grid.SetColumn(second, stacked ? 0 : 1);
+        }
+        Layout(false);
+        grid.SizeChanged += (_, e) =>
+        {
+            if ((e.NewSize.Width < 640) != (e.PreviousSize.Width < 640) || e.PreviousSize.Width == 0)
+                Layout(e.NewSize.Width < 640);
+        };
+        return grid;
+    }
+
+    private static InfoBar Message(TextBlock text, InfoBarSeverity severity) => new()
+        { Content = text, IsClosable = false, IsOpen = text.Text.Length > 0, Severity = severity };
+
     internal void Start()
     {
+        AutomationProperties.SetName(loading, "Loading memory");
+        AutomationProperties.SetName(results, "Memory records");
         AutomationProperties.SetLiveSetting(notice, AutomationLiveSetting.Polite);
-        Content.Children.Add(notice);
+        var message = Message(notice, InfoBarSeverity.Informational);
+        notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => message.IsOpen = notice.Text.Length > 0);
+        Content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var feedback = new StackPanel();
+        feedback.Children.Add(loading); feedback.Children.Add(message);
+        Content.Children.Add(feedback);
+        Grid.SetRow(views, 1); Content.Children.Add(views);
         if (Allows(Method_memory_status))
         {
-            Content.Children.Add(status);
-            Content.Children.Add(Action("Refresh memory status", RefreshStatus));
+            var health = new StackPanel { Spacing = 8 };
+            health.Children.Add(status);
+            health.Children.Add(Action("Refresh memory status", RefreshStatus));
+            recordActions.Children.Add(new Expander { Header = "Memory status", Content = health });
         }
         if (Allows(Method_memory_search))
         {
-            var query = new TextBox { Header = "Search query" };
-            Content.Children.Add(query);
-            Content.Children.Add(Action("Search", () => string.IsNullOrWhiteSpace(query.Text) ? Task.CompletedTask :
-                Load(true, new() { ["query"] = query.Text.Trim() })));
+            var query = searchBox = new AutoSuggestBox { PlaceholderText = "Search memory", QueryIcon = new SymbolIcon(Symbol.Find) };
+            AutomationProperties.SetName(query, "Search memory");
+            query.QuerySubmitted += async (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.QueryText)) await Load(true, new() { ["query"] = e.QueryText.Trim() });
+            };
+            recordTools.Children.Add(query);
         }
         if (Allows(Method_memory_list))
         {
             var scope = Filter("Scope", MemoryBrowser.Scopes);
             var type = Filter("Type", MemoryBrowser.Types);
             var tag = new TextBox { Header = "Tag" };
-            Content.Children.Add(scope); Content.Children.Add(type); Content.Children.Add(tag);
-            Content.Children.Add(Action("Browse", () =>
+            var filters = browseFilters;
+            filters.Children.Add(scope); filters.Children.Add(type); filters.Children.Add(tag);
+            filters.Children.Add(Action("Browse", () =>
             {
                 Dictionary<string, object> request = [];
                 foreach (var (key, value) in new[] { ("scopes", FilterValue(scope)), ("types", FilterValue(type)), ("tags", tag.Text.Trim()) })
@@ -76,29 +139,45 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
                 return Load(false, request);
             }));
             next.Click += async (_, _) => { if (cursor is { } token) await Load(false, selectors, token); };
-            Content.Children.Add(next);
+            recordTools.Children.Add(new Expander { Header = "Browse filters", Content = filters });
+            recordTools.Children.Add(next);
         }
-        Content.Children.Add(truncation);
-        Content.Children.Add(results);
-        Content.Children.Add(detail);
-        Content.Children.Add(history);
+        var limited = Message(truncation, InfoBarSeverity.Warning);
+        truncation.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => limited.IsOpen = truncation.Text.Length > 0);
+        recordTools.Children.Add(limited);
+        recordTools.Children.Add(noRecords);
+        var master = new Grid { RowSpacing = 8 };
+        master.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        master.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        master.Children.Add(recordTools); Grid.SetRow(results, 1); master.Children.Add(results);
+        results.SelectionChanged += async (_, _) =>
+        {
+            if (results.SelectedItem is ListViewItem { Tag: MemoryBrowser.Record row } &&
+                Allows(Method_memory_get) && Allows(Method_memory_graph_get)) await Open(row);
+        };
+        recordDetails.Children.Add(noDetail);
+        recordDetails.Children.Add(detail);
+        recordDetails.Children.Add(history);
         moreVersions.Click += async (_, _) =>
         {
             if (lineage is { } id && historyCursor is { } page)
                 await Run(token => ReadHistory("lineage", id, page, token));
         };
-        Content.Children.Add(moreVersions);
-        AddGraph();
+        recordDetails.Children.Add(moreVersions);
         if (Allows(Method_memory_put))
         {
-            Content.Children.Add(Action("Add memory", () => { ClearDetail(); Edit(null, ""); return Task.CompletedTask; }));
+            recordTools.Children.Insert(0, Action("Add memory", () => { ClearDetail(); Edit(null, ""); return Task.CompletedTask; }));
             editor.Children.Add(subject); editor.Children.Add(draft);
             editor.Children.Add(Action("Save memory", Save));
             editor.Children.Add(Action("Cancel editing", () => { CloseEditor(); return Task.CompletedTask; }));
-            Content.Children.Add(editor);
+            recordDetails.Children.Add(editor);
         }
         if (Allows(Method_sessions_list) && (Allows(Method_memory_intents_arm) || Allows(Method_memory_intents_cancel)))
             AddSessionActions();
+        recordDetails.Children.Add(recordActions);
+        recordsTab = new PivotItem { Header = "Records", Content = TwoPane(master, Scroll(recordDetails), 0.7) };
+        views.Items.Add(recordsTab);
+        AddGraph();
     }
 
     internal void Activate()
@@ -119,13 +198,21 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         graphQuery = null; graphPending = false; graphRevision++; ClearGraph();
         recent = true; refreshPending = false; revision++;
         ClearResults(); sessions.ItemsSource = null; notice.Text = ""; status.Text = "";
-        foreach (var input in Content.Children.OfType<TextBox>()) input.Text = "";
-        foreach (var input in Content.Children.OfType<ComboBox>()) input.SelectedIndex = input == sessions ? -1 : 0;
+        if (searchBox is not null) searchBox.Text = "";
+        foreach (var panel in new[] { browseFilters, sessionFields })
+        {
+            foreach (var input in panel.Children.OfType<TextBox>()) input.Text = "";
+            foreach (var input in panel.Children.OfType<ComboBox>()) input.SelectedIndex = input == sessions ? -1 : 0;
+        }
+        graphTag.Text = "";
+        graphType.SelectedIndex = graphScope.SelectedIndex = 0;
+        views.SelectedItem = recordsTab;
     }
 
     private void AddSessionActions()
     {
-        Content.Children.Add(Action("Load sessions", () => Run(async token =>
+        recordActions.Children.Add(new Expander { Header = "Session memory", Content = sessionFields });
+        sessionFields.Children.Add(Action("Load sessions", () => Run(async token =>
         {
             sessions.ItemsSource = null;
             var reply = await Call(Method_sessions_list, new { limit = 100 }, token);
@@ -134,23 +221,23 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
             sessions.ItemsSource = rows;
             if (rows.Length == 0) notice.Text = "No addressable sessions found.";
         })));
-        Content.Children.Add(sessions);
+        sessionFields.Children.Add(sessions);
         if (!Allows(Method_memory_intents_arm) && !Allows(Method_memory_intents_cancel)) return;
-        Content.Children.Add(Text("Standing intents for your Nostr DM session"));
+        sessionFields.Children.Add(Text("Standing intents for your Nostr DM session"));
         var id = new TextBox { Header = "Intent ID" };
-        Content.Children.Add(id);
+        sessionFields.Children.Add(id);
         if (Allows(Method_memory_intents_arm))
         {
             var trigger = new TextBox { Header = "Trigger" };
             var reminder = new TextBox { Header = "Reminder" };
-            Content.Children.Add(trigger); Content.Children.Add(reminder);
-            Content.Children.Add(Action("Arm intent", async () =>
+            sessionFields.Children.Add(trigger); sessionFields.Children.Add(reminder);
+            sessionFields.Children.Add(Action("Arm intent", async () =>
             {
                 if (await Intent(Method_memory_intents_arm, id.Text, trigger.Text, reminder.Text))
                 { trigger.Text = ""; reminder.Text = ""; }
             }));
         }
-        if (Allows(Method_memory_intents_cancel)) Content.Children.Add(Action("Cancel intent", async () =>
+        if (Allows(Method_memory_intents_cancel)) sessionFields.Children.Add(Action("Cancel intent", async () =>
             { await Intent(Method_memory_intents_cancel, id.Text); }));
     }
 
@@ -158,19 +245,15 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     {
         if (busy || !current() || viewing is null || viewing.IsCancellationRequested) return;
         var token = viewing.Token;
-        busy = true; notice.Text = ""; Content.IsHitTestVisible = false;
-        foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = false;
-        foreach (var panel in new[] { results, detail, editor, history, graphRows, graphEvidence })
-            foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = false;
+        busy = true; notice.Text = ""; views.IsEnabled = false;
+        loading.Visibility = Visibility.Visible;
         try { await action(token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (GatewayException e) { if (current() && !token.IsCancellationRequested) notice.Text = Management.ErrorText(e); }
         finally
         {
-            busy = false; Content.IsHitTestVisible = true;
-            foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = true;
-            foreach (var panel in new[] { results, detail, editor, history, graphRows, graphEvidence })
-                foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = true;
+            busy = false; views.IsEnabled = true;
+            loading.Visibility = Visibility.Collapsed;
             RefreshRecent();
             RefreshGraph();
         }
@@ -205,8 +288,13 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         status.Text = "Memory status: " + string.Join(" · ", new[] { reply.String("status"), reply.String("authority") }.OfType<string>());
     }
 
-    private void CloseEditor() { draft.Text = ""; subject.Text = ""; expected = null; editor.Visibility = Visibility.Collapsed; }
-    private void ClearText() { opened = null; detail.Children.Clear(); CloseEditor(); }
+    private void CloseEditor()
+    {
+        draft.Text = ""; subject.Text = ""; expected = null;
+        editor.Visibility = Visibility.Collapsed;
+        noDetail.Visibility = opened is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void ClearText() { opened = null; detail.Children.Clear(); CloseEditor(); noDetail.Visibility = Visibility.Visible; }
     private void ClearDetail()
     {
         ClearText(); history.Children.Clear(); seenVersions.Clear(); lineage = historyCursor = null;
@@ -214,7 +302,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     }
     private void ClearList()
     {
-        results.Children.Clear(); seen.Clear(); cursor = null; truncated = false; truncation.Text = "";
+        results.Items.Clear(); noRecords.Visibility = Visibility.Visible; seen.Clear(); cursor = null; truncated = false; truncation.Text = "";
         next.Visibility = Visibility.Collapsed;
     }
     private void ClearResults() { ClearDetail(); ClearList(); selectors = []; }
@@ -250,19 +338,26 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         foreach (var row in MemoryBrowser.Rows(reply, search ? "results" : "records").Select(r => MemoryBrowser.Record.Parse(r, search))
                      .OfType<MemoryBrowser.Record>().Where(r => seen.Add(r.Id)))
         {
-            results.Children.Add(Allows(Method_memory_get) && Allows(Method_memory_graph_get) ? Action(row.Name, () => Open(row)) : Text(row.Name));
-            if (row.Metadata.Length != 0) results.Children.Add(Text(row.Metadata));
-            results.Children.Add(Text(row.Summary));
+            var item = new StackPanel { Spacing = 3, Padding = new Thickness(0, 6, 0, 6) };
+            var name = Text(row.Name); name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            var summary = Text(row.Summary); summary.MaxLines = 2; summary.TextTrimming = TextTrimming.CharacterEllipsis;
+            item.Children.Add(name);
+            if (row.Metadata.Length != 0) item.Children.Add(Text(row.Metadata));
+            item.Children.Add(summary);
+            var container = new ListViewItem { Content = item, Tag = row };
+            AutomationProperties.SetName(container, string.Join(" · ", new[] { row.Name, row.Metadata, row.Summary }.Where(s => s.Length > 0)));
+            results.Items.Add(container);
         }
         cursor = search ? null : reply.String("nextCursor");
         next.Visibility = cursor is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
-        if (results.Children.Count == 0) notice.Text = "No memories found.";
+        noRecords.Visibility = results.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         truncated |= reply.At("truncated").ValueKind == JsonValueKind.True;
         if (truncated) truncation.Text = "Results are truncated. Narrow the filters.";
     }
 
     private Task Open(MemoryBrowser.Record row) => Run(async token =>
     {
+        views.SelectedItem = recordsTab;
         ClearDetail();
         await ReadHistory("record", row.Id, null, token);
         if (lineage is { } id) await OpenHead(id, token);
@@ -337,6 +432,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         detail.Children.Add(Text(text));
         var target = new MemoryBrowser.ForgetTarget(row.Id, row.Name, reply.At("reference").String("revision"), reply.String("agentId"));
         opened = target;
+        noDetail.Visibility = Visibility.Collapsed;
         if (Allows(Method_memory_record_forget)) detail.Children.Add(Action("Forget record…", () => ConfirmForget(target)));
         if (reply.At("truncated").ValueKind == JsonValueKind.True || reply.At("nextFrom").ValueKind != JsonValueKind.Undefined)
             detail.Children.Add(Text("Text is truncated; editing is unavailable."));
@@ -361,6 +457,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private void Edit(string? id, string text)
     {
         CloseEditor(); expected = id; draft.Text = text;
+        noDetail.Visibility = Visibility.Collapsed;
         subject.Visibility = id is null ? Visibility.Visible : Visibility.Collapsed;
         editor.Visibility = Visibility.Visible; draft.Focus(FocusState.Programmatic);
     }

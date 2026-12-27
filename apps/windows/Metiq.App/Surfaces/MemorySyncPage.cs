@@ -28,8 +28,12 @@ internal sealed class MemorySyncPage : IDisposable
     private readonly PasswordBox passphrase = new() { Header = "Passphrase" };
     private readonly Image qr = new() { Width = 296, Height = 296, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly StackPanel signer = new() { Spacing = 8 }, copy = new() { Spacing = 8 }, compare = new() { Spacing = 8 };
-    private readonly Button startCopy, remove, yes;
-    private bool local, removing, disposed;
+    private readonly Button startCopy, remove, yes, codesMatch;
+    private readonly RadioButtons pairingMethod = new() { Header = "1. Choose a pairing method", MaxColumns = 2 };
+    private readonly TextBlock stage = Text(""), relayStatus = Text(""), pairingDetails = Text("");
+    private readonly Expander relays = new() { Header = "Relay details" }, details = new() { Header = "Pairing details" };
+    private bool local, removing, disposed, compared;
+    private string? displayedCode;
     private string? rendered;
     internal StackPanel Content { get; } = new() { Spacing = 8 };
     private bool Current => !disposed && !lifetime.IsCancellationRequested && current();
@@ -42,10 +46,17 @@ internal sealed class MemorySyncPage : IDisposable
         this.daemon = daemon; this.connection = connection; this.lifetime = lifetime; this.current = current; this.window = window;
         AutomationProperties.SetName(qr, "Pairing invitation QR code");
         AutomationProperties.SetLiveSetting(progress, AutomationLiveSetting.Polite);
-        code.FontSize = 24;
+        code.FontSize = 36;
+        code.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        stage.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         Content.Children.Add(Text("Memory sync status"));
         Content.Children.Add(status);
+        relays.Content = relayStatus;
+        Content.Children.Add(relays);
         Content.Children.Add(Button("Refresh status and key copies", Refresh));
+        pairingMethod.Items.Add("Connect a signer"); pairingMethod.Items.Add("Copy a key");
+        pairingMethod.SelectedIndex = 0;
+        Content.Children.Add(pairingMethod);
         signer.Children.Add(bunker);
         signer.Children.Add(Button("Connect signer", () => Start("connect.start", "bunker://", bunker)));
         signer.Children.Add(Button("Show signer QR code", () => Start("connect.start")));
@@ -56,12 +67,27 @@ internal sealed class MemorySyncPage : IDisposable
         copy.Children.Add(Button("Read QR image…", Scan));
         copy.Children.Add(Button("Accept key copy", () => Start("pair.accept", "nostrpair://", invitation)));
         Content.Children.Add(copy);
+        Content.Children.Add(stage);
         Content.Children.Add(progress);
         Content.Children.Add(qr);
         Content.Children.Add(uri);
+        details.Content = pairingDetails;
+        Content.Children.Add(details);
         compare.Children.Add(code);
+        codesMatch = Button("Codes match", () =>
+        {
+            if (Current && ceremony.Code is not null)
+            {
+                compared = true;
+                Render();
+                passphrase.Focus(FocusState.Programmatic);
+            }
+            return Task.CompletedTask;
+        });
+        compare.Children.Add(codesMatch);
+        passphrase.Header = "4. Enter passphrase";
         compare.Children.Add(passphrase);
-        yes = Button("Codes match", () => Confirm(true));
+        yes = Button("Confirm key copy", () => Confirm(true));
         compare.Children.Add(yes);
         compare.Children.Add(Button("Codes do not match", () => Confirm(false)));
         passphrase.PasswordChanged += (_, _) => yes.IsEnabled = passphrase.Password.Length > 0;
@@ -69,7 +95,10 @@ internal sealed class MemorySyncPage : IDisposable
         if (Allows("devices.list")) { Content.Children.Add(Text("Key copies")); Content.Children.Add(devices); }
         remove = Button("Disconnect memory sync…", Disconnect);
         if (Allows("disconnect")) { Content.Children.Add(Text(Removal)); Content.Children.Add(remove); }
-        Content.Children.Add(notice);
+        var message = new InfoBar { Content = notice, IsClosable = false, Severity = InfoBarSeverity.Informational };
+        notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => message.IsOpen = notice.Text.Length > 0);
+        Content.Children.Add(message);
+        pairingMethod.SelectionChanged += (_, _) => Render();
         daemon.MemorySyncEvent += OnEvent;
         Render();
     }
@@ -104,16 +133,18 @@ internal sealed class MemorySyncPage : IDisposable
                 lines.Add("Sync history is incomplete.");
             foreach (var key in new[] { "held", "staged", "sealed", "unpublished", "unverified", "signer" })
                 if (data.TryGetProperty(key, out var count)) lines.Add(key + ": " + count);
+            var relayLines = new List<string>();
             foreach (var relay in Rows(data, "relays"))
             {
                 bool Flag(string key) => relay.TryGetProperty(key, out var flag) && flag.ValueKind == JsonValueKind.True;
-                lines.Add(string.Join(" · ", new[] { relay.String("url"), Flag("connected") ? "Connected" : "Offline",
+                relayLines.Add(string.Join(" · ", new[] { relay.String("url"), Flag("connected") ? "Connected" : "Offline",
                     Flag("authenticated") ? "Authenticated" : "Not authenticated", Flag("negentropy") ? "Reconciliation available" : null,
                     Flag("degraded") ? "Degraded" : null, Flag("incomplete") ? "Incomplete" : null, relay.String("reason") }.OfType<string>()));
             }
             status.Text = string.Join("\n", lines);
+            relayStatus.Text = string.Join("\n", relayLines);
         }
-        catch (Exception) { if (Current) { local = false; status.Text = "Could not load memory sync status."; } }
+        catch (Exception) { if (Current) { local = false; relayStatus.Text = ""; status.Text = "Could not load memory sync status."; } }
         if (!Current) return;
         Render();
         if (!Allows("devices.list")) return;
@@ -187,17 +218,25 @@ internal sealed class MemorySyncPage : IDisposable
 
     private void Render()
     {
-        signer.Visibility = copy.Visibility = Visible(Pairing);
+        pairingMethod.Visibility = Visible(Pairing && !ceremony.Active);
+        signer.Visibility = Visible(Pairing && !ceremony.Active && pairingMethod.SelectedIndex == 0);
+        copy.Visibility = Visible(Pairing && !ceremony.Active && pairingMethod.SelectedIndex == 1);
+        relays.Visibility = Visible(relayStatus.Text.Length > 0);
         signer.IsHitTestVisible = copy.IsHitTestVisible = !ceremony.Active && !removing;
         foreach (var panel in new[] { signer, copy })
             foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = !ceremony.Active && !removing;
         startCopy.Visibility = Visible(local);
         remove.IsEnabled = !ceremony.Active && !removing;
-        progress.Text = string.Join("\n", new[] { ceremony.Message }
-            .Concat(ceremony.Relays).Concat(ceremony.IgnoredOffers > 0 ? [$"Ignored later offers: {ceremony.IgnoredOffers}"] : []));
+        progress.Text = ceremony.Message;
+        stage.Text = ceremony.Active ? (ceremony.Code is null ? "2. Pairing progress" : "3. Compare codes") : "Pairing result";
+        stage.Visibility = progress.Visibility = Visible(progress.Text.Length > 0);
+        pairingDetails.Text = string.Join("\n", ceremony.Relays.Concat(ceremony.IgnoredOffers > 0 ? [$"Ignored later offers: {ceremony.IgnoredOffers}"] : []));
+        details.Visibility = Visible(pairingDetails.Text.Length > 0);
         compare.Visibility = Visible(ceremony.Code is not null);
-        if (ceremony.Code is null) passphrase.Password = "";
-        code.Text = ceremony.Code ?? ""; yes.IsEnabled = passphrase.Password.Length > 0;
+        if (displayedCode != ceremony.Code) { compared = false; passphrase.Password = ""; displayedCode = ceremony.Code; }
+        codesMatch.Visibility = Visible(!compared);
+        yes.Visibility = passphrase.Visibility = Visible(compared);
+        code.Text = ceremony.Code ?? ""; yes.IsEnabled = compared && passphrase.Password.Length > 0;
         var next = ceremony.Invitation;
         if (rendered == next) { qr.Visibility = Visible(qr.Source is not null); return; }
         rendered = next; qr.Source = null; uri.Text = next ?? "";

@@ -86,8 +86,12 @@ struct MemoryGraphSection: View {
     @State private var remove: MemoryGraphData.Edge?
     @State private var confidence = ""
 
+    @State private var zoom: CGFloat = 1
+    @State private var nodeSelection: MemoryGraphData.Ref?
+
     var body: some View {
-        Section("Memory Graph") {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 8) {
             Picker("Link Type", selection: $link) {
                 Text("Any Link Type").tag("")
                 ForEach(MemoryGraphData.types, id: \.self) { Text(verbatim: $0).tag($0) }
@@ -101,25 +105,43 @@ struct MemoryGraphSection: View {
             if let selectors, let cursor = graph.cursor {
                 Button("More Graph Results") { run { try await read(selectors, cursor: cursor) } }
             }
-            if graph.truncated { Text("Graph is truncated. Narrow the filters or focus a record.") }
-            if !graph.nodes.isEmpty {
-                diagram
-                ForEach(Array(graph.nodes.enumerated()), id: \.element.id) { i, node in
-                    HStack {
-                        Text("\(i + 1). \(node.name)")
-                        if let record = node.record { Button("Open") { open(record) }.accessibilityLabel("Open \(node.name)") }
-                        Button("Focus") { query(node.id) }.accessibilityLabel("Focus graph on \(node.name)")
-                    }
+            }.padding(10)
+            Divider()
+            if graph.truncated { Label("Graph is truncated. Narrow the filters or focus a record.", systemImage: "exclamationmark.triangle").padding(8) }
+            if graph.nodes.isEmpty {
+                if task != nil { ProgressView("Loading Graph…").frame(maxHeight: .infinity) }
+                else {
+                    ContentUnavailableView(selectors == nil ? "Memory Graph" : "No Records in This Graph",
+                        systemImage: "point.3.connected.trianglepath.dotted",
+                        description: Text("Choose filters, then select Show Graph."))
+                    .frame(maxHeight: .infinity)
                 }
-                ForEach(graph.visibleEdges) { edge in
-                    Button("\(name(edge.source)) → \(edge.type) → \(name(edge.target))") {
-                        run { try await inspect(edge) }
-                    }
+            } else {
+                HSplitView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.75, zoom - 0.25) }
+                            Button("Reset Zoom") { zoom = 1 }
+                            Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(2.5, zoom + 0.25) }
+                        }
+                        diagram
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                ForEach(Array(Set(graph.visibleEdges.map(\.type))).sorted(), id: \.self) { type in
+                                    HStack(spacing: 4) {
+                                        Path { path in path.move(to: CGPoint(x: 0, y: 4)); path.addLine(to: CGPoint(x: 30, y: 4)) }
+                                            .stroke(.primary, style: style(type)).frame(width: 30, height: 8)
+                                            .accessibilityHidden(true)
+                                        Text(verbatim: type)
+                                    }
+                                }
+                            }.font(.caption)
+                        }.accessibilityLabel("Link type legend")
+                    }.padding(10).frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
+                    graphInspector.frame(minWidth: 230, idealWidth: 285, maxWidth: 390)
                 }
-                if context.memoryAllows(.method_memory_link_put) { addControls }
-            } else if selectors != nil && task == nil { Text("No records in this graph.") }
-            if let selected { edgeControls(selected) }
-            if !notice.isEmpty { Text(verbatim: notice) }
+            }
+            if !notice.isEmpty { Label(notice, systemImage: "info.circle").padding(8) }
         }
         .disabled(task != nil)
         .onChange(of: context.memoryRevision) { _, _ in
@@ -136,28 +158,75 @@ struct MemoryGraphSection: View {
         }
     }
 
+    private func style(_ type: String) -> StrokeStyle {
+        let patterns: [[CGFloat]] = [[], [7, 4], [2, 3], [10, 3, 2, 3], [4, 3], [13, 5], [1, 4], [8, 3, 2, 3, 2, 3], [5, 2, 1, 2]]
+        return StrokeStyle(lineWidth: 2, dash: patterns[MemoryGraphData.types.firstIndex(of: type) ?? 0])
+    }
+
     private var diagram: some View {
-        let nodes = graph.nodes, edges = graph.visibleEdges
-        let columns = 5
-        return Canvas { context, size in
-            let points = Dictionary(uniqueKeysWithValues: nodes.enumerated().map {
-                ($0.element.id, CGPoint(x: size.width * (CGFloat($0.offset % columns) + 0.5) / CGFloat(columns),
-                                        y: CGFloat($0.offset / columns) * 44 + 22))
+        GeometryReader { viewport in
+            let columns = max(1, Int(viewport.size.width / 174))
+            let width = max(viewport.size.width, 174) * zoom
+            let height = max(viewport.size.height, CGFloat((graph.nodes.count + columns - 1) / columns) * 90) * zoom
+            let points = Dictionary(uniqueKeysWithValues: graph.nodes.enumerated().map {
+                ($0.element.id, CGPoint(x: width * (CGFloat($0.offset % columns) + 0.5) / CGFloat(columns),
+                                        y: (CGFloat($0.offset / columns) * 90 + 45) * zoom))
             })
-            for edge in edges {
-                guard let source = points[edge.source], let target = points[edge.target] else { continue }
-                var path = Path(); path.move(to: source); path.addLine(to: target)
-                context.stroke(path, with: .color(.secondary.opacity(0.45)), lineWidth: 1.5)
+            ScrollView([.horizontal, .vertical]) {
+                ZStack(alignment: .topLeading) {
+                    Canvas { graphics, _ in
+                        for edge in graph.visibleEdges {
+                            guard let source = points[edge.source], let target = points[edge.target] else { continue }
+                            var path = Path(); path.move(to: source); path.addLine(to: target)
+                            graphics.stroke(path, with: .color(selected?.id == edge.id ? .accentColor : .primary), style: style(edge.type))
+                        }
+                    }.accessibilityHidden(true)
+                    ForEach(graph.nodes) { node in
+                        if let point = points[node.id] {
+                            Button { nodeSelection = node.id; clearEvidence() } label: {
+                                Text(verbatim: node.name).lineLimit(2).font(.system(size: 12 * zoom))
+                                    .frame(width: 136 * zoom)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(nodeSelection == node.id ? .accentColor : .secondary)
+                            .background(.background)
+                            .accessibilityLabel("Select node \(node.name)")
+                            .position(point)
+                        }
+                    }
+                }.frame(width: width, height: height)
             }
-            for (i, node) in nodes.enumerated() {
-                guard let point = points[node.id] else { continue }
-                let dot = CGRect(x: point.x - 13, y: point.y - 13, width: 26, height: 26)
-                context.fill(Path(ellipseIn: dot), with: .color(.accentColor))
-                context.draw(Text("\(i + 1)").font(.caption2).foregroundStyle(.white), at: point)
-            }
+            .background(.quaternary.opacity(0.3))
         }
-        .frame(height: CGFloat((nodes.count + columns - 1) / columns) * 44)
-        .accessibilityHidden(true)
+    }
+
+    private var graphInspector: some View {
+        List {
+            if let node = graph.nodes.first(where: { $0.id == nodeSelection }) {
+                Section("Selected Node") {
+                    Text(verbatim: node.name).font(.headline)
+                    if let record = node.record { Button("Open Record") { open(record) } }
+                    Button("Focus Graph Here") { query(node.id) }
+                }
+            }
+            if let selected { Section { edgeControls(selected) } }
+            Section("Nodes") {
+                ForEach(graph.nodes) { node in
+                    Button { nodeSelection = node.id; clearEvidence() } label: {
+                        Label(node.name, systemImage: nodeSelection == node.id ? "checkmark.circle.fill" : "circle")
+                    }.buttonStyle(.plain)
+                }
+            }
+            Section("Relations") {
+                ForEach(graph.visibleEdges) { edge in
+                    Button("\(name(edge.source)) → \(edge.type) → \(name(edge.target))") {
+                        nodeSelection = nil
+                        run { try await inspect(edge) }
+                    }.buttonStyle(.plain)
+                }
+            }
+            if context.memoryAllows(.method_memory_link_put) { Section("Add Link") { addControls } }
+        }
     }
 
     private var addControls: some View {
