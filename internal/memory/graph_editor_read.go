@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -16,10 +18,13 @@ var (
 
 const (
 	editorCandidates = 20000
-	editorNodes      = 1000
-	editorEdges      = 1000
-	editorNeighbours = 32
-	editorEvidence   = 32
+	// SQL can discard nonmatching keys without hydrating records. Bound the
+	// ordered index span separately from the hydrated traversal budget.
+	editorSelectorKeys = 65536
+	editorNodes        = 1000
+	editorEdges        = 1000
+	editorNeighbours   = 32
+	editorEvidence     = 32
 )
 
 var editorKinds = []LinkKind{LinkCausedBy, LinkContradicts, LinkDerivedFrom, LinkMentions, LinkPartOf, LinkRefines, LinkRelatedTo, LinkSupersedes, LinkSupports}
@@ -91,6 +96,7 @@ func proofOfAlias(m recallMention) graphAliasProof {
 // Revalidating it does not add newly visible nodes, links or evidence.
 type GraphReadSnapshot struct {
 	records       []graphProof
+	lineages      map[graphProof]string
 	details       map[graphProof][sha256.Size]byte
 	links         []MemoryLink
 	aliases       []graphAliasProof
@@ -113,9 +119,38 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 	if s == nil || s.Expired(time.Now()) {
 		return ErrGraphReadChanged
 	}
-	w := editorWalk{ctx: context.WithValue(ctx, graphProjectionKey{}, store), r: r, a: access, heads: map[string]string{}, records: map[graphProof]MemoryRecord{}}
+	w := editorWalk{ctx: context.WithValue(ctx, graphProjectionKey{}, store), r: r, a: access.withGraphPartitionMemo(), heads: map[string]string{}, records: map[graphProof]MemoryRecord{}}
+	b, sqlite := r.(*SQLiteBackend)
+	var heads map[string]MemoryRecord
+	var ids []string
+	if sqlite && len(s.lineages) != 0 {
+		ids = make([]string, 0, len(s.lineages))
+		for _, lineage := range s.lineages {
+			ids = append(ids, lineage)
+		}
+		rows, err := b.memoryEditorHeadBatch(ctx, ids)
+		if err != nil {
+			return err
+		}
+		heads = make(map[string]MemoryRecord, len(rows))
+		for _, row := range rows {
+			heads[row.LineageID] = row
+		}
+	}
 	for _, p := range s.records {
-		row, err := w.record(p.id, p.history)
+		var row MemoryRecord
+		var err error
+		if lineage := s.lineages[p]; heads != nil && lineage != "" {
+			row = heads[lineage]
+			if row.ID != p.id {
+				return ErrGraphReadChanged
+			}
+			if !w.allowed(row, false) {
+				return ErrGraphReadChanged
+			}
+		} else {
+			row, err = w.record(p.id, p.history)
+		}
 		if err != nil {
 			return err
 		}
@@ -132,13 +167,46 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 			}
 		}
 	}
-	for _, link := range s.links {
-		rev, ok, err := r.recallLink(ctx, link)
+	if len(ids) != 0 {
+		// A live admission callback can commit a newer head while checking a
+		// different record. Recheck the admitted projection after all such
+		// callbacks, without consulting external policy again on stale rows.
+		latest, err := b.memoryEditorHeadBatch(ctx, ids)
 		if err != nil {
 			return err
 		}
-		if !ok || rev.RevisionID != link.HeadRevisionID {
+		if len(latest) != len(heads) {
 			return ErrGraphReadChanged
+		}
+		for _, row := range latest {
+			if want, ok := heads[row.LineageID]; !ok || !reflect.DeepEqual(row, want) || MemoryEditorBlocked(store, row) {
+				return ErrGraphReadChanged
+			}
+		}
+	}
+	if sqlite {
+		ids := make([]string, 0, len(s.links))
+		for _, link := range s.links {
+			ids = append(ids, link.LinkID)
+		}
+		revisions, err := b.graphLinkHeadBatch(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, link := range s.links {
+			if rev, ok := revisions[link.LinkID]; !ok || rev.RevisionID != link.HeadRevisionID {
+				return ErrGraphReadChanged
+			}
+		}
+	} else {
+		for _, link := range s.links {
+			rev, ok, err := r.recallLink(ctx, link)
+			if err != nil {
+				return err
+			}
+			if !ok || rev.RevisionID != link.HeadRevisionID {
+				return ErrGraphReadChanged
+			}
 		}
 	}
 	for _, alias := range s.aliases {
@@ -158,24 +226,28 @@ type graphEdgeKey struct {
 	id   string
 }
 type editorWalk struct {
-	ctx          context.Context
-	r            graphEditorReader
-	a            MemoryAccess
-	q            GraphQuery
-	now          time.Time
-	count        int
-	rootProof    graphProof
-	page         GraphPage
-	records      map[graphProof]MemoryRecord
-	heads        map[string]string
-	entities     map[string]GraphNodeView
-	nodes        map[GraphNodeRef]bool
-	edges        map[graphEdgeKey]bool
-	omittedNodes map[GraphNodeRef]GraphNodeView
-	omittedEdges map[graphEdgeKey]GraphLinkView
+	ctx              context.Context
+	r                graphEditorReader
+	a                MemoryAccess
+	q                GraphQuery
+	now              time.Time
+	count            int
+	rootProof        graphProof
+	page             GraphPage
+	records          map[graphProof]MemoryRecord
+	heads            map[string]string
+	entities         map[string]GraphNodeView
+	nodes            map[GraphNodeRef]bool
+	edges            map[graphEdgeKey]bool
+	omittedNodes     map[GraphNodeRef]GraphNodeView
+	omittedEdges     map[graphEdgeKey]GraphLinkView
+	inducedLinks     map[string]map[LinkKind][]MemoryLink
+	inducedRevisions map[string]MemoryLinkRevision
+	inducedMentions  map[string]bool
 }
 
 func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a MemoryAccess) (GraphPage, error) {
+	a = a.withGraphPartitionMemo()
 	if q.Depth == 0 {
 		q.Depth = 1
 	}
@@ -184,7 +256,7 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 	}
 	now := time.Now()
 	ctx = context.WithValue(ctx, graphEditorTimeKey{}, now)
-	snapshot := &GraphReadSnapshot{details: make(map[graphProof][sha256.Size]byte)}
+	snapshot := &GraphReadSnapshot{details: make(map[graphProof][sha256.Size]byte), lineages: make(map[graphProof]string)}
 	prior, cursor := ctx.Value(graphCursorKey{}).(*GraphReadSnapshot)
 	walkAccess := a
 	if cursor && a.binding != nil && a.binding.SessionAllows != nil {
@@ -292,6 +364,9 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 			return GraphPage{}, ErrGraphReadChanged
 		}
 		snapshot.records = append(snapshot.records, proof)
+		if !proof.history {
+			snapshot.lineages[proof] = r.LineageID
+		}
 		if !proof.history && r.ValidUntil != nil && (snapshot.validUntil.IsZero() || r.ValidUntil.Before(snapshot.validUntil)) {
 			snapshot.validUntil = *r.ValidUntil
 		}
@@ -525,6 +600,18 @@ func (w *editorWalk) omitEdge(e GraphLinkView) {
 }
 
 func (w *editorWalk) links(id string, kind LinkKind, both bool, visit func(MemoryLink) (bool, error)) error {
+	if w.inducedLinks != nil && !both {
+		for _, l := range w.inducedLinks[id][kind] {
+			if err := w.tick(); err != nil {
+				return err
+			}
+			if more, err := visit(l); !more || err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	// Merge bounded keyset reads from the two adjacency indexes.
 	type stream struct {
 		batch []MemoryLink
@@ -659,6 +746,9 @@ func (w *editorWalk) expand(v GraphNodeView, induced bool) error {
 			continue
 		}
 		if k == LinkMentions {
+			if induced && w.inducedMentions != nil && !w.inducedMentions[v.Record.ID] {
+				continue
+			}
 			by, id := mentionByRecord, v.Record.ID
 			if v.Ref.Kind == "entity" {
 				by, id = mentionByEntity, v.Ref.ID
@@ -703,7 +793,7 @@ func (w *editorWalk) expand(v GraphNodeView, induced bool) error {
 				if err != nil || r.ID == "" || r.PartitionKey != l.PartitionKey {
 					return err == nil, err
 				}
-				rev, ok, err := w.r.recallLink(w.ctx, l)
+				rev, ok, err := w.inducedRevision(l)
 				if err != nil || !ok {
 					return err == nil, err
 				}
@@ -722,25 +812,95 @@ func (w *editorWalk) expand(v GraphNodeView, induced bool) error {
 	}
 	return nil
 }
+func (w *editorWalk) inducedRevision(l MemoryLink) (MemoryLinkRevision, bool, error) {
+	if w.inducedRevisions == nil {
+		return w.r.recallLink(w.ctx, l)
+	}
+	rev, found := w.inducedRevisions[l.LinkID]
+	return rev, found && rev.RevisionID == l.HeadRevisionID, nil
+}
+
+func (w *editorWalk) loadInducedCandidates(b *SQLiteBackend) error {
+	ids, versions := make([]string, 0, len(w.page.Nodes)), make([]string, 0, len(w.page.Nodes))
+	for _, v := range w.page.Nodes {
+		ids = append(ids, v.Ref.ID)
+		versions = append(versions, v.Record.ID)
+	}
+	kinds := w.q.LinkKinds
+	if len(kinds) == 0 {
+		kinds = editorKinds
+	}
+	links, mentions, err := b.graphInducedCandidates(w.ctx, ids, versions, kinds, editorCandidates-w.count)
+	if err != nil {
+		return err
+	}
+	w.inducedMentions = mentions
+	w.inducedLinks = make(map[string]map[LinkKind][]MemoryLink)
+	var revisions []string
+	for _, l := range links {
+		byKind := w.inducedLinks[l.SrcLineageID]
+		if byKind == nil {
+			byKind = make(map[LinkKind][]MemoryLink)
+			w.inducedLinks[l.SrcLineageID] = byKind
+		}
+		byKind[l.Kind] = append(byKind[l.Kind], l)
+		if w.nodes[GraphNodeRef{"lineage", l.DstLineageID}] {
+			revisions = append(revisions, l.LinkID)
+		}
+	}
+	for _, byKind := range w.inducedLinks {
+		for _, links := range byKind {
+			slices.SortFunc(links, func(a, b MemoryLink) int { return strings.Compare(a.LinkID, b.LinkID) })
+		}
+	}
+	w.inducedRevisions, err = b.graphLinkHeadBatch(w.ctx, revisions)
+	return err
+}
+
 func (w *editorWalk) induced() error {
+	filter := GraphRecordFilter{}
+	if b, ok := w.r.(*SQLiteBackend); ok && (len(w.q.Records.Tags) > 0 || len(w.q.Records.Scopes) > 0) {
+		filter.Tags = w.q.Records.Tags
+		for _, scope := range w.q.Records.Scopes {
+			filter.Scopes = append(filter.Scopes, strings.ToLower(strings.TrimSpace(scope)))
+		}
+		// Type matching is deliberately left to the existing Go predicate,
+		// including older stored values with noncanonical case or spacing.
+		var err error
+		filter.beforeLineageID, err = b.graphSelectorEnd(w.ctx)
+		if err != nil {
+			return err
+		}
+	}
+	stoppedAtNodeLimit := false
 	err := scanRecallPages(w.ctx.Err, func(after string, n int) ([]MemoryRecord, error) {
-		return w.r.MemoryEditorPage(w.ctx, GraphRecordFilter{AfterLineageID: after, Limit: n})
+		filter.AfterLineageID, filter.Limit = after, n
+		return w.r.MemoryEditorPage(w.ctx, filter)
 	}, func(r MemoryRecord) string { return r.LineageID }, func(r MemoryRecord) (bool, error) {
 		if err := w.tick(); err != nil {
 			return false, err
 		}
-		if !w.matches(r) {
+		if !w.matches(r) || !w.allowed(r, false) {
 			return true, nil
 		}
+		// The ordered page already supplies the current head in this pinned
+		// authority view. External admission and the forget fence still apply.
 		w.heads[r.LineageID] = r.ID
-		r, err := w.record(r.ID, false)
-		if err != nil || r.ID == "" {
-			return err == nil, err
-		}
-		return w.addNode(graphRecordNode("lineage", r, false)), nil
+		w.records[graphProof{r.ID, false}] = r
+		added := w.addNode(graphRecordNode("lineage", r, false))
+		stoppedAtNodeLimit = !added
+		return added, nil
 	})
 	if err != nil {
 		return err
+	}
+	if filter.beforeLineageID != "" && !stoppedAtNodeLimit {
+		return ErrGraphResourceLimit
+	}
+	if b, ok := w.r.(*SQLiteBackend); ok && len(w.page.Nodes) > 0 {
+		if err := w.loadInducedCandidates(b); err != nil {
+			return err
+		}
 	}
 	for _, v := range w.page.Nodes {
 		if err := w.expand(v, true); err != nil {

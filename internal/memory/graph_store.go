@@ -31,14 +31,15 @@ type GraphQuery struct {
 	countOmissions           bool // Agent-only: account for admitted entries observed at a traversal cap.
 }
 type GraphRecordFilter struct {
-	Scopes         []string
-	Types          []string
-	Tags           []string
-	AfterLineageID string
-	afterUpdatedAt time.Time // Used only by the internal recent snapshot scan.
-	recent         bool
-	headKeys       bool // Internal cursor scan: identity and admission fields only.
-	Limit          int
+	Scopes          []string
+	Types           []string
+	Tags            []string
+	AfterLineageID  string
+	beforeLineageID string    // Exclusive SQLite selector work boundary.
+	afterUpdatedAt  time.Time // Used only by the internal recent snapshot scan.
+	recent          bool
+	headKeys        bool // Internal cursor scan: identity and admission fields only.
+	Limit           int
 }
 type GraphPage struct {
 	Nodes             []GraphNodeView

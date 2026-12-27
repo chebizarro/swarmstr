@@ -80,23 +80,101 @@ func (b *SQLiteBackend) recallLinks(ctx context.Context, id string, kind LinkKin
 	}
 	return out, rows.Err()
 }
-func (b *SQLiteBackend) recallLink(ctx context.Context, l MemoryLink) (MemoryLinkRevision, bool, error) {
-	r, err := scanGraphLinkRevision(b.graphEditorDB(ctx).QueryRowContext(ctx, selectGraphLinkRevision+` AND link_id IN (
-  SELECT link_id FROM memory_graph_links WHERE link_id=? AND head_revision_id=?
-  AND NOT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=?))
-  AND NOT EXISTS (
+
+// Apply the same assertion and historical evidence denials to point and
+// batched head reads. Evidence on any prior revision can suppress a link.
+const graphLinkReadableSQL = ` AND NOT EXISTS(
+ SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=l.link_id)
+ AND NOT EXISTS (
    SELECT 1 FROM memory_graph_link_revisions rev
    JOIN memory_graph_evidence dep ON dep.object_kind='link' AND dep.revision_id=rev.revision_id
    LEFT JOIN memory_records r ON r.id=dep.record_id
-   LEFT JOIN memory_lineages l ON l.id=r.lineage_id
-   WHERE rev.link_id=? AND (r.id IS NULL OR r.deleted_at IS NOT NULL OR l.retired_at IS NOT NULL
-    OR EXISTS(SELECT 1 FROM memory_graph_denials d WHERE (d.kind='record' AND d.id=r.id) OR (d.kind='lineage' AND d.id=l.id))
-    OR EXISTS(SELECT 1 FROM forgotten_sessions WHERE session_id=r.source_session_id)))`,
-		l.HeadRevisionID, l.LinkID, l.HeadRevisionID, l.LinkID, l.LinkID))
+   LEFT JOIN memory_lineages lineage ON lineage.id=r.lineage_id
+   WHERE rev.link_id=l.link_id AND (r.id IS NULL OR r.deleted_at IS NOT NULL OR lineage.retired_at IS NOT NULL
+    OR EXISTS(SELECT 1 FROM memory_graph_denials d WHERE (d.kind='record' AND d.id=r.id) OR (d.kind='lineage' AND d.id=lineage.id))
+    OR EXISTS(SELECT 1 FROM forgotten_sessions WHERE session_id=r.source_session_id)))`
+
+const graphLinkHeadColumns = `SELECT v.revision_id,v.link_id,coalesce(v.previous_revision_id,''),v.state,v.confidence,
+ v.created_at,v.valid_from,v.valid_until,v.provenance_json,v.taint`
+const graphLinkHeadJoin = ` CROSS JOIN memory_graph_link_revisions v ON v.revision_id=l.head_revision_id AND v.link_id=l.link_id`
+const graphLinkHeadPointSQL = graphLinkHeadColumns + ` FROM memory_graph_links l` + graphLinkHeadJoin +
+	` WHERE l.link_id=? AND l.head_revision_id=?` + graphLinkReadableSQL
+const graphLinkHeadBatchSQL = graphLinkHeadColumns + ` FROM json_each(?) k
+ CROSS JOIN memory_graph_links l ON l.link_id=k.value` + graphLinkHeadJoin + ` WHERE 1` + graphLinkReadableSQL
+
+func (b *SQLiteBackend) recallLink(ctx context.Context, l MemoryLink) (MemoryLinkRevision, bool, error) {
+	r, err := scanGraphLinkRevision(b.graphEditorDB(ctx).QueryRowContext(ctx, graphLinkHeadPointSQL, l.LinkID, l.HeadRevisionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return MemoryLinkRevision{}, false, nil
 	}
 	return r, err == nil, err
+}
+
+func (b *SQLiteBackend) graphLinkHeadBatch(ctx context.Context, ids []string) (map[string]MemoryLinkRevision, error) {
+	out := make(map[string]MemoryLinkRevision, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	raw, _ := json.Marshal(ids)
+	rows, err := b.graphEditorDB(ctx).QueryContext(ctx, graphLinkHeadBatchSQL, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanGraphLinkRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[r.LinkID] = r
+	}
+	return out, rows.Err()
+}
+
+const graphInducedLinksSQL = `SELECT link_id,partition_key,kind,src_lineage_id,dst_lineage_id,producer,assertion_key,head_revision_id
+ FROM json_each(?) k CROSS JOIN memory_graph_links ON src_lineage_id=k.value
+ WHERE kind IN (SELECT value FROM json_each(?)) LIMIT ?`
+
+const graphInducedMentionsSQL = `SELECT k.value FROM json_each(?) k WHERE EXISTS (
+ SELECT 1 FROM memory_graph_mentions WHERE record_id=k.value AND head_assignment_id IS NOT NULL)`
+
+func (b *SQLiteBackend) graphInducedCandidates(ctx context.Context, ids, versions []string, kinds []LinkKind, limit int) ([]MemoryLink, map[string]bool, error) {
+	rawIDs, _ := json.Marshal(ids)
+	rawKinds, _ := json.Marshal(kinds)
+	rows, err := b.graphEditorDB(ctx).QueryContext(ctx, graphInducedLinksSQL, string(rawIDs), string(rawKinds), limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var links []MemoryLink
+	for rows.Next() {
+		l, err := scanGraphLink(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		links = append(links, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(links) > limit {
+		return nil, nil, ErrGraphResourceLimit
+	}
+	rawVersions, _ := json.Marshal(versions)
+	mentions, err := b.graphEditorDB(ctx).QueryContext(ctx, graphInducedMentionsSQL, string(rawVersions))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer mentions.Close()
+	present := map[string]bool{}
+	for mentions.Next() {
+		var id string
+		if err := mentions.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		present[id] = true
+	}
+	return links, present, mentions.Err()
 }
 func (b *SQLiteBackend) recallMentions(ctx context.Context, by recallMentionSelector, id, after string, limit int) ([]recallMention, error) {
 	const cols = `SELECT m.id,m.record_id,m.confidence,m.provenance_json,a.provenance_json,e.id,e.partition_key,e.provenance_json,m.label,a.revision_id,e.kind `

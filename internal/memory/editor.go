@@ -98,7 +98,10 @@ const projectionHeadWhereSQL = ` WHERE l.retired_at IS NULL AND r.deleted_at IS 
 
 const editorHeadWhereSQL = projectionHeadWhereSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND (COALESCE(r.valid_until,0)=0 OR r.valid_until>?1)`
 const projectionHeadSQL = ` FROM memory_lineages l JOIN memory_records r` + headJoinSQL + projectionHeadWhereSQL
-const editorHeadSQL = ` FROM memory_lineages l JOIN memory_records r` + headJoinSQL + editorHeadWhereSQL
+
+// Keep lineage keyset order outermost. Otherwise SQLite can start from the
+// active-record index and sort every surviving record again for each batch.
+const editorHeadSQL = ` FROM memory_lineages l CROSS JOIN memory_records r` + headJoinSQL + editorHeadWhereSQL
 
 // MemoryEditorPage returns a bounded batch of current candidate heads. Close
 // the read before consulting authorization services; they may access storage.
@@ -124,7 +127,7 @@ func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, 
 	const selectors = ` AND (?3='[]' OR r.scope IN (SELECT value FROM json_each(?3)))
 		AND (?4='[]' OR r.type IN (SELECT value FROM json_each(?4)))
 		AND NOT EXISTS (SELECT 1 FROM json_each(?5) wanted WHERE NOT EXISTS
-			(SELECT 1 FROM json_each(r.tags) stored WHERE stored.value=wanted.value))`
+			(SELECT 1 FROM json_each(CASE WHEN json_valid(r.tags) THEN r.tags ELSE '[]' END) stored WHERE stored.value=wanted.value))`
 	args := []any{filter.AfterLineageID, selector(filter.Scopes), selector(filter.Types), selector(filter.Tags), filter.Limit}
 	if filter.recent {
 		// Drive the page from the timestamp index, not a scan/sort of all
@@ -138,7 +141,21 @@ func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, 
 		}
 		return b.queryMemoryEditorHeads(ctx, db, now, query+` ORDER BY r.updated_at DESC, l.id LIMIT ?6`, args...)
 	}
-	return b.queryMemoryEditorHeads(ctx, db, now, editorHeadSQL+selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
+	query := editorHeadSQL + selectors + ` AND l.id>?2`
+	if filter.beforeLineageID != "" {
+		query += ` AND l.id<?7`
+		args = append(args, filter.beforeLineageID)
+	}
+	return b.queryMemoryEditorHeads(ctx, db, now, query+` ORDER BY l.id LIMIT ?6`, args...)
+}
+
+func (b *SQLiteBackend) graphSelectorEnd(ctx context.Context) (string, error) {
+	var before string
+	err := b.graphEditorDB(ctx).QueryRowContext(ctx, `SELECT id FROM memory_lineages ORDER BY id LIMIT 1 OFFSET ?`, editorSelectorKeys).Scan(&before)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return before, err
 }
 
 func queryGraphHeadKeys(ctx context.Context, db editorQuerier, now time.Time, after string, limit int) ([]MemoryRecord, error) {
@@ -155,7 +172,10 @@ func queryGraphHeadKeys(ctx context.Context, db editorQuerier, now time.Time, af
 		if err := rows.Scan(&r.ID, &r.LineageID, &r.PartitionKey, &r.AgentID, &r.Scope, &keywords, &r.Source.SessionID); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(keywords), &r.Keywords) // Match the normal record reader.
+		if r.AgentID == "" && keywords != "[]" {
+			// Exact attribution takes precedence over legacy keywords.
+			_ = json.Unmarshal([]byte(keywords), &r.Keywords)
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()

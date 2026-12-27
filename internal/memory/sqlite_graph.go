@@ -20,7 +20,7 @@ type sqliteGraphEditorQuerier interface {
 }
 
 func (b *SQLiteBackend) graphEditorDB(ctx context.Context) sqliteGraphEditorQuerier {
-	if tx, ok := ctx.Value(sqliteGraphEditorKey{}).(*sql.Tx); ok {
+	if tx, ok := ctx.Value(sqliteGraphEditorKey{}).(sqliteGraphEditorQuerier); ok {
 		return tx
 	}
 	if b.db == nil {
@@ -118,7 +118,9 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 	if b.db == nil || b.readOnly {
 		return GraphReceipt{}, &GraphUnavailableError{"ApplyGraphMutation"}
 	}
-	if fence, guarded := ctx.Value(graphEditGenerationKey{}).(graphEditFence); guarded {
+	fence, guarded := ctx.Value(graphEditGenerationKey{}).(graphEditFence)
+	checkHeads := guarded && len(fence.newLinkHeads) == 2
+	if guarded && !checkHeads {
 		current, err := b.editorGenerationLocked(ctx)
 		if err != nil {
 			return GraphReceipt{}, err
@@ -137,6 +139,21 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 		return GraphReceipt{}, err
 	}
 	defer tx.Rollback()
+	if checkHeads {
+		actor.Now = time.Now().UTC()
+		if fence.expired(actor.Now) {
+			return GraphReceipt{}, ErrGraphNotFound
+		}
+		for _, want := range fence.newLinkHeads {
+			rows, err := b.queryMemoryEditorHeads(ctx, tx, actor.Now, editorHeadSQL+` AND l.id=?2`, want.LineageID)
+			if err != nil {
+				return GraphReceipt{}, err
+			}
+			if len(rows) != 1 || !reflect.DeepEqual(rows[0], want) {
+				return GraphReceipt{}, ErrGraphReadChanged
+			}
+		}
+	}
 	e := sqliteGraphExecutor{ctx: ctx, tx: tx, actor: actor, backend: b}
 	if err := e.apply(change, queue); err != nil {
 		return GraphReceipt{}, err
