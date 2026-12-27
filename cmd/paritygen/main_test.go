@@ -273,6 +273,43 @@ func TestRefreshPreservesMetiqExtensions(t *testing.T) {
 	t.Fatal("refresh did not generate a gateway snapshot")
 }
 
+func TestPinnedRefreshMatchesCommittedParity(t *testing.T) {
+	root := os.Getenv("OPENCLAW_ROOT")
+	if root == "" {
+		t.Skip("set OPENCLAW_ROOT to the frozen reference checkout")
+	}
+
+	repoRoot := filepath.Join("..", "..")
+	files, err := generate(repoRoot, root, "6462ce248aba93d1c858816d05a02969c28e2b1c", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := make(map[string][]byte, len(files))
+	for _, file := range files {
+		outputs[file.Path] = file.Data
+	}
+	for _, path := range []string{
+		"docs/parity/gateway-method-parity.json",
+		"docs/parity/cli-parity.json",
+		"cmd/metiqd/testdata/parity/core_method_surface_deviations.json",
+	} {
+		t.Run(path, func(t *testing.T) {
+			fullPath := filepath.Join(repoRoot, path)
+			refreshed, ok := outputs[fullPath]
+			if !ok {
+				t.Fatal("refresh did not generate this file")
+			}
+			committed, err := os.ReadFile(fullPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(refreshed, committed) {
+				t.Fatal("pinned refresh changed the committed bytes")
+			}
+		})
+	}
+}
+
 func TestRevisionReaderIgnoresWorktreeAndMovingHead(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) {
