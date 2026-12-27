@@ -71,14 +71,16 @@ internal sealed partial class Shell
 {
     private readonly TextBlock wakeIndicator = new() { Text = "Listening for Hey Metiq", Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch wakePreference = new() { Header = "Listen for Hey Metiq" };
-    private readonly StackPanel wakePreferences = new() { Spacing = 4, Visibility = Visibility.Collapsed };
+    private readonly StackPanel wakePreferences = new() { Spacing = ShellStyle.SectionSpacing };
     private readonly TextBlock wakeHelp = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly InfoBar wakeNotice = ShellStyle.Status();
     private bool renderingWake;
 
     private void WireWakePreference()
     {
         wakePreferences.Children.Add(wakePreference);
         wakePreferences.Children.Add(wakeHelp);
+        wakePreferences.Children.Add(wakeNotice);
         wakePreference.Toggled += (_, _) =>
         {
             if (!renderingWake) app.SetWakePreference(wakePreference.IsOn);
@@ -91,9 +93,11 @@ internal sealed partial class Shell
         wakePreference.IsOn = app.WakeEnabled;
         wakePreference.IsEnabled = app.WakeEnabled || Spotter.Available && app.HasTray;
         wakeIndicator.Visibility = app.WakeListening ? Visibility.Visible : Visibility.Collapsed;
-        wakeHelp.Text = app.WakeUnavailable || !app.HasTray ?
-            "Wake word is unavailable. Check the local detector, microphone permission, and tray icon." :
-            "Uses the microphone on this device. Opens Talk for the selected daemon and pauses when locked.";
+        var unavailable = app.WakeUnavailable || !app.HasTray;
+        wakeHelp.Text = "Uses the microphone on this device. Opens Talk for the selected daemon and pauses when locked.";
+        wakeHelp.Visibility = unavailable ? Visibility.Collapsed : Visibility.Visible;
+        ShellStyle.Show(wakeNotice, unavailable ?
+            "Wake word is unavailable. Check the local detector, microphone permission, and tray icon." : "", InfoBarSeverity.Warning);
         renderingWake = false;
     }
 

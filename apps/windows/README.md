@@ -64,7 +64,7 @@ not a signed MSIX or a release dependency lock.
 For private qualification, add `-p:MetiqExperimentalRelayChat=true` to the
 unpackaged build. Grant the signer `sign_event:22242`, `sign_event:13`,
 `nip44_encrypt`, and `nip44_decrypt` in addition to identity lookup. Open
-**Settings → Nostr signer → Experimental relay chat** and enter the independently
+**Settings → Experimental relay chat** and enter the independently
 pinned daemon key, exact granted session, and 1–4 approved `wss` relays. Relay
 acceptance is not a verified reply. Incomplete turns are never resent on reconnect.
 This pane is not enabled in the shipping manifest or MSIX.
