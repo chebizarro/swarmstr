@@ -17,7 +17,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const stopWorker byte = 1
+const (
+	stopWorker       byte = 1
+	workerReadyLimit      = 10 * time.Second
+)
+
+var waitNamedPipe = windows.NewLazySystemDLL("kernel32.dll").NewProc("WaitNamedPipeW")
 
 func (b *userTask) pipeName() string { return `\\.\pipe\` + b.name + "-stop-v1" }
 
@@ -46,8 +51,10 @@ func (b *userTask) awaitWorkerReady(ctx context.Context, binary string, launch f
 	if err := launch(); err != nil {
 		return err
 	}
+	wait, cancel := context.WithTimeout(ctx, workerReadyLimit)
+	defer cancel()
 	check := func() error {
-		p, err := b.openWorker(binary)
+		p, err := b.openWorker(wait, binary)
 		if err != nil {
 			return err
 		}
@@ -61,11 +68,9 @@ func (b *userTask) awaitWorkerReady(ctx context.Context, binary string, launch f
 		}
 		return nil
 	}
-	if err := check(); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+	if err := check(); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return err
 	}
-	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	if err := waitForTaskHandle(wait, ready); err != nil {
 		return fmt.Errorf("waiting for user task readiness: %w", err)
 	}
@@ -134,13 +139,65 @@ func (p *userTaskProcess) close() {
 	}
 }
 
-func (b *userTask) openWorker(binary string) (*userTaskProcess, error) {
-	path, err := windows.UTF16PtrFromString(b.pipeName())
+func dialWorkerPipe(ctx context.Context, name string) (windows.Handle, error) {
+	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	pipe, err := windows.CreateFile(path, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
-		windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	ctx, cancel := context.WithTimeout(ctx, workerReadyLimit)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		pipe, err := windows.CreateFile(path, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+			windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			return pipe, err
+		}
+		// ListenPipe reserves the name before Accept posts an instance, and
+		// another client can occupy the only instance between requests. Wait
+		// for the kernel to report an available instance, not just the name.
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return 0, context.DeadlineExceeded
+		}
+		if err := waitForWorkerPipe(ctx, path, remaining); err != nil {
+			return 0, err
+		}
+	}
+}
+
+func waitForWorkerPipe(ctx context.Context, path *uint16, remaining time.Duration) error {
+	// WaitNamedPipeW has no cancellation handle. Only the bounded kernel wait
+	// may outlive the caller; it does not open a pipe or own any caller handles.
+	result := make(chan error, 1)
+	go func() {
+		ms := (remaining + time.Millisecond - 1) / time.Millisecond
+		r, _, err := waitNamedPipe.Call(uintptr(unsafe.Pointer(path)), uintptr(ms))
+		switch {
+		case r != 0:
+			result <- nil
+		case errors.Is(err, windows.ERROR_SEM_TIMEOUT):
+			result <- context.DeadlineExceeded
+		default:
+			result <- err
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-result:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+}
+
+func (b *userTask) openWorker(ctx context.Context, binary string) (*userTaskProcess, error) {
+	pipe, err := dialWorkerPipe(ctx, b.pipeName())
 	if err != nil {
 		return nil, err
 	}
