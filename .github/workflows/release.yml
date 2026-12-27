@@ -190,7 +190,7 @@ jobs:
           dnf install -y git tar gzip xz findutils file binutils gcc gcc-c++ make cmake meson ninja-build \
             rpm-build python3 pkgconf-pkg-config gtk4-devel libadwaita-devel vte291-gtk4-devel glib2-devel libsoup3-devel \
             jansson-devel libsodium-devel libsecret-devel libportal-devel libsecp256k1-devel \
-            libwebsockets-devel openssl-devel libarchive-devel libcurl-devel json-glib-devel qrencode-devel zbar-devel \
+            libwebsockets-devel openssl openssl-devel libarchive-devel libcurl-devel json-glib-devel qrencode-devel zbar-devel \
             gstreamer1-devel gstreamer1-plugins-base-devel tcl \
             xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon
       - uses: actions/checkout@v4
