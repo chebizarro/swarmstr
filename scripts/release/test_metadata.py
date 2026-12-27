@@ -195,10 +195,35 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unexpected or empty release asset'):
                     metadata.manifest(tag, COMMIT, path, complete=True, signed=signed)
 
-    def test_omit_os_accepts_only_darwin(self):
-        with patch.dict('os.environ', {'RELEASE_OMIT_OS': 'linux'}), tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(ValueError, 'RELEASE_OMIT_OS'):
-                metadata.manifest(TAG, COMMIT, Path(tmp), complete=True)
+    def test_omit_os_never_omits_linux_and_signed_omits_only_darwin(self):
+        for value, signed in (('linux', False), ('darwin,linux', False), ('windows', True), ('darwin,windows', True)):
+            with self.subTest(value=value, signed=signed), patch.dict('os.environ', {'RELEASE_OMIT_OS': value}), \
+                    tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(ValueError, 'RELEASE_OMIT_OS'):
+                    metadata.manifest(TAG, COMMIT, Path(tmp), complete=True, signed=signed)
+
+    def test_unsigned_linux_prerelease_lane_manifest(self):
+        tag = 'v0.1.0-alpha.12'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'RELEASE_OMIT_OS': 'darwin,windows'}):
+            path = Path(tmp)
+            names = {name for name, fields in metadata.matrix(tag).items() if fields[0] == 'linux'}
+            for name in names:
+                (path / name).write_bytes(name.encode())
+            result = metadata.manifest(tag, COMMIT, path, complete=True)
+            self.assertEqual({entry['name'] for entry in result['artifacts']}, names)
+            self.assertEqual(len(names), 10)
+            for missing in sorted(names):
+                with self.subTest(missing=missing):
+                    held = path.parent / (path.name + '.held')
+                    (path / missing).rename(held)
+                    try:
+                        with self.assertRaisesRegex(ValueError, 'incomplete asset set'):
+                            metadata.manifest(tag, COMMIT, path, complete=True)
+                    finally:
+                        held.rename(path / missing)
+            (path / f'metiq-{tag}-windows-amd64.zip').write_bytes(b'zip')
+            with self.assertRaisesRegex(ValueError, 'unexpected or empty release asset'):
+                metadata.manifest(tag, COMMIT, path, complete=True)
 
     def test_archive_bytes_ignore_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:

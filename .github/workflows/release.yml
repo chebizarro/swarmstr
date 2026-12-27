@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       prerelease: ${{ steps.identity.outputs.prerelease }}
+      lane: ${{ steps.identity.outputs.lane }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,15 +44,31 @@ jobs:
           identity=$(python3 scripts/release/metadata.py identity -- "$RELEASE_REF")
           read -r tag _ <<< "$identity"
           if [[ $tag == *-* ]]; then echo 'prerelease=true' >> "$GITHUB_OUTPUT"; fi
+          # Tag builds publish through exactly one lane. Stable tags always need
+          # the signed lane. Without signing, a prerelease tag (-alpha/-beta/-rc)
+          # publishes only the Linux packages as an explicitly unsigned
+          # prerelease; Windows and macOS need code signing and are not published.
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            if [[ $SIGNING_ENABLED == true ]]; then
+              echo 'lane=signed' >> "$GITHUB_OUTPUT"
+            elif [[ $tag == *-* ]]; then
+              echo 'lane=unsigned-linux' >> "$GITHUB_OUTPUT"
+            else
+              echo 'Stable release tags require METIQ_RELEASE_SIGNING_ENABLED=true and provisioned trust roots' >&2
+              exit 1
+            fi
+          fi
+        env:
+          SIGNING_ENABLED: ${{ vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Require the official repository and production trust roots for a tag build
+      - name: Require the official repository for a tag build
         if: github.event_name == 'push'
-        run: |
-          test "$GITHUB_REPOSITORY" = "$(jq -er .repository internal/releasetrust/release-identity.json)"
-          test "${{ vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' }}" = true
-          go run ./cmd/release-trust check-pins
+        run: test "$GITHUB_REPOSITORY" = "$(jq -er .repository internal/releasetrust/release-identity.json)"
+      - name: Require production trust roots for a signed tag build
+        if: github.event_name == 'push' && steps.identity.outputs.lane == 'signed'
+        run: go run ./cmd/release-trust check-pins
       - run: |
           # The unit tests set RELEASE_OMIT_OS themselves where they exercise it.
           RELEASE_OMIT_OS='' python3 -m unittest discover -s scripts/release -p 'test_*.py'
@@ -465,6 +482,46 @@ jobs:
           name: signed-release-candidate
           path: dist/release/final/*
           if-no-files-found: error
+
+  release-publish-unsigned-linux:
+    needs: [release-tests, release-build, linux-rpm, installer-e2e]
+    if: >-
+      ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+          !github.event.deleted && needs.release-tests.outputs.lane == 'unsigned-linux' &&
+          needs.release-tests.outputs.prerelease == 'true' && vars.METIQ_RELEASE_SIGNING_ENABLED != 'true' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_OMIT_OS: darwin,windows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-{linux-*,rpm-*}
+          path: dist/release/final
+          merge-multiple: true
+      - name: Build and check the Linux-only unsigned prerelease manifest
+        run: |
+          python3 scripts/release/metadata.py manifest --complete -- "$RELEASE_REF" dist/release/final
+          cd dist/release/final
+          sha256sum --check SHA256SUMS
+          for file in *; do
+            case $file in *windows*|*darwin*|*.msix|*.dmg|*.appinstaller) echo "non-Linux asset: $file" >&2; exit 1 ;; esac
+          done
+      - name: Stage, verify uploaded bytes, then promote the unsigned prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_NOTES_PREFIX: |
+            > **Unsigned Linux testing prerelease.** These packages are not signed and carry no signed release manifest, so `metiq update` and the pinned installers will not accept them. Verify downloads against `SHA256SUMS` (which also covers `manifest.unsigned.json`). Windows and macOS builds are not included in this prerelease.
+
+            Install on Debian/Ubuntu: `sudo apt install ./metiq_<version>_<arch>.deb ./metiq-desktop_<version>_<arch>.deb`. Fedora: `sudo dnf install ./metiq-<version>-1.<arch>.rpm ./metiq-desktop-<version>-1.<arch>.rpm`.
+        run: bash scripts/release/publish.sh "$RELEASE_REF" dist/release/final
 
   release-publish:
     needs: release-manifest

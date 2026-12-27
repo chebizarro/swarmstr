@@ -74,24 +74,27 @@ def grasp_matrix(tag):
     return names
 
 
-def omitted_os():
+def omitted_os(signed=False):
     # The release producer sets RELEASE_OMIT_OS=darwin while hosted macOS
-    # runners are outside the release gate; only darwin may be omitted.
-    value = environ.get('RELEASE_OMIT_OS', '').strip()
-    if value not in ('', 'darwin'):
-        raise ValueError(f'RELEASE_OMIT_OS may only be empty or darwin, not {value!r}')
+    # runners are outside the release gate. The unsigned Linux prerelease lane
+    # also omits windows (its desktop package needs Authenticode). Linux is never
+    # omitted, and a signed manifest may only omit darwin.
+    value = {os_name.strip() for os_name in environ.get('RELEASE_OMIT_OS', '').split(',') if os_name.strip()}
+    allowed = {'darwin'} if signed else {'darwin', 'windows'}
+    if not value <= allowed:
+        raise ValueError(f'RELEASE_OMIT_OS may only name {", ".join(sorted(allowed))}, not {sorted(value - allowed)}')
     return value
 
 
 def manifest(tag, commit, directory, complete=False, *, grasp=False, signed=False):
     expected = grasp_matrix(tag) if grasp else matrix(tag)
-    omit = omitted_os()
+    omit = omitted_os(signed)
     if signed:
         for arch in ('amd64', 'arm64'):
             expected[f'Metiq-{tag}-windows-{arch}.msix'] = ('windows', arch, 'desktop')
             expected[f'Metiq-windows-{arch}.appinstaller'] = ('windows', arch, 'desktop')
     if omit:
-        expected = {name: fields for name, fields in expected.items() if fields[0] != omit}
+        expected = {name: fields for name, fields in expected.items() if fields[0] not in omit}
     entries = []
     for path in sorted(directory.iterdir()):
         if not signed and path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:

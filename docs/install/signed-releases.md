@@ -79,6 +79,15 @@ installer lanes and omits darwin from the release matrix and manifest
 `METIQ_MAC_*` and `METIQ_SPARKLE_PRIVATE_KEY` secrets are unused. Set
 `METIQ_RELEASE_MACOS=true` once another macOS CI/CD path is available.
 
+Unsigned Linux prereleases: while `METIQ_RELEASE_SIGNING_ENABLED` is not
+`true`, a protected prerelease tag (`vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N`)
+runs the full release tests, builds and Linux/Windows installer lanes, then
+publishes only the Linux `.deb`/`.rpm` packages and CLI tarballs as a GitHub
+prerelease marked unsigned, with `manifest.unsigned.json` and `SHA256SUMS`
+(`RELEASE_OMIT_OS=darwin,windows`). There is no signed manifest, so `metiq
+update` and the pinned bootstraps reject these builds by design. Stable tags
+fail without signing.
+
 RSA rotation: distribute an overlap release pinned to both old and new keys,
 signed by the old key. Switch signing only after clients have the overlap
 build. Retire the old key in a later release. Sparkle embeds one key per

@@ -8,6 +8,11 @@ test "$GH_REPO" = "$(jq -er .repository "$here/../../internal/releasetrust/relea
 flags=(--draft)
 latest=true
 if [[ $tag == *-* ]]; then flags+=(--prerelease); latest=false; fi
+# The unsigned Linux prerelease lane prepends its banner to the generated notes.
+if [[ -n ${RELEASE_NOTES_PREFIX:-} ]]; then
+  [[ $tag == *-* ]] || { echo 'release notes prefix is only for prereleases' >&2; exit 1; }
+  flags+=(--notes "$RELEASE_NOTES_PREFIX")
+fi
 gh release create "$tag" --verify-tag --title "$tag" --generate-notes "${flags[@]}" -- "$candidate"/*
 release=$(gh release view "$tag" --json databaseId,isDraft,tagName)
 id=$(jq -er --arg tag "$tag" 'select(.isDraft and .tagName == $tag).databaseId' <<< "$release")
