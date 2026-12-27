@@ -108,6 +108,29 @@ Reviewed the local GNOME HIG skill references and compared the live AT-SPI tree 
 
 No screenshot was accepted: the GTK capture driver observed that its window was not active and did not capture another window; macOS did not have a qualified app window. No synthetic screenshots were substituted.
 
+## Windows ARM64 — swarmstr-vdwm9
+
+Windows 11 Pro build 26300 (ARM64), unpackaged WinUI Release app at `37fb06e0`. Windows sources were unchanged at the final `15f0946c` rebase; daemon tests were rerun there. Windows SSH was used to build and schedule the one-shot tasks, not as a desktop. The native app ran under disposable standard users in RDP sessions from Ubuntu 24.04 ARM64 (`xfreerdp` with a private Xvfb and temporary client configuration). Session 4 supplies the route and pairing observations. The source-built `w76` fixture used synthetic credentials, a loopback relay and provider, and a localhost WSS reverse forward. The matching CA was consented to in the disposable user's root store, not in the operator's store or machine root store.
+
+| Bead | Result | Evidence and limit |
+|---|---|---|
+| `swarmstr-vdwm9` | PARTIAL; trusted pairing not confirmed | UIA selected all ten shell routes. Narrator started, and the system contrast flag was toggled and restored. The keyboard-input probe observed OS focus rather than app focus. Pairing returned **Pairing was not confirmed**; there was no **Connected** receipt. See [Windows workspace acceptance](../../apps/windows/WORKSPACE-REVIEW.md#interactive-acceptance). |
+| `swarmstr-benuf` (G6) | BLOCKED / NOT RUN | Native Chat and Library navigation were observed without a connection. No 200-turn, stale-steering, native save cancellation or held-stream reconnect run qualified. See [G6](../clients/desktop-gates/G6.md#windows-11-arm64-vm--2026-12-27). |
+| `swarmstr-750u9` (G7) | BLOCKED / NOT RUN | Disconnected UIA page trees are not live management reads or mutations. No typed save/conflict, scope denial, stale approval, Edge OAuth cancellation or provider/channel flow qualified. See [G7](../clients/desktop-gates/G7.md#windows-arm64-vm--2026-12-27). |
+
+Initial RDP setup failed when Task Scheduler could not resolve the relative account name. Using the machine-qualified disposable account resolved authorization for the task; a separate attempt then reached Windows' disconnect-only handoff prompt and timed out (FreeRDP exit 12). Confirming that prompt via keyboard let the standard user log on. The pairing failure occurred after the app launched; TLS, actual credential entry, and gateway admission were not independently isolated. A later driver also encountered an exact UIA-name mismatch while looking for **Add Daemon.** No product regression was isolated or fixed. No Metiq screenshot met the foreground criterion; the RDP and certificate-dialog diagnostic captures are not app evidence.
+
+| Check | Exit / result |
+|---|---|
+| ARM64 pinned SQLCipher build, `dotnet test`, ARM64 unpackaged `Metiq.App` build | `0 / 0 / 0` on the initial snapshot (277 tests) and rebased Windows source (278 tests); no skips. Build-server shutdown exited `0`. |
+| `go build ./...`; `go test -race ./cmd/metiqd` after final rebase | `0 / 0` at `15f0946c` (`go-latest.log`). |
+| `go test ./...` | `1` at `37fb06e0`: `TestAdvertisedMethodsDispatchWithScopes` hit a context deadline at `gateway_catalog_dispatch_test.go:160`. The broad run was not repeated on `15f0946c`. |
+| Source-built WSS fixture lifecycle | `0` on the RDP attempts that reached the final fixture; startup and shutdown only, not Windows WSS admission. |
+| Interactive driver | No qualified completion: the first standard-user attempt did not signal completion; the follow-up was explicitly stopped (`125` abort marker). |
+| `bd show --json` for all three beads | `1`: missing local Dolt database; used the tracked JSONL. No Beads writes. |
+
+Windows receipts are under `/tmp/swarmstr-beads/winqa/` (`rebased.f7XKD1/session4-ui.log`, `paired.tree`, `route-*.tree`, `build.log`, `go*.log`). The first RDP controller failed to move an active transcript during cleanup. A follow-up overlapped that session despite use of the shared `lockf` path; the follow-up was stopped. Independent cleanup verified that all QA tasks, disposable users and certificate-bearing profiles, firewall rules and Windows build/staging directories were absent, the original console session was active, and RDP was disabled with TermService stopped (`cleanup-verified.log`, exit `0`). The Linux RDP scratch was absent (`linux-cleanup.log`, exit `0`); the loopback daemons and tunnels were stopped and local builds and transient keys removed. The W8.5 signed MSIX run, x64 runtime, macOS UI, and Native GTK qualification were outside this Windows QA run.
+
 ## Checks and findings
 
 | Check | Result |
@@ -124,4 +147,4 @@ No screenshot was accepted: the GTK capture driver observed that its window was 
 
 Both fixture daemon supervisors shut down cleanly (exit 0). The disposable containers used `--rm`; the Mac build/home/fixture directories and the VM scratch (including the failed test's stale GVfs directory) were removed. No system service was installed and text receipts were retained.
 
-Neither workflow exposes `workflow_dispatch`; no runs were triggered. Beads were read via `.beads/issues.jsonl` after `bd show --json` returned missing Dolt database (exit 1). No Beads writes, push, merge or Windows VM work.
+Neither workflow exposes `workflow_dispatch`; no runs were triggered. Beads were read via `.beads/issues.jsonl` after `bd show --json` returned missing Dolt database (exit 1). No Beads writes, push or merge. The Windows VM work is recorded separately above.

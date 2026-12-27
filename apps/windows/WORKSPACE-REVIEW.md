@@ -11,7 +11,7 @@ Issue: `swarmstr-5v4ua.24`. This is the record for the issue owner to attach; no
 
 The chosen controls are in the pinned Windows App SDK. This stops at DD8 steps 1 and 3: native controls and compositions, not new reusable widgets. No third-party control, weak dependency, extraction, embedded browser, bridge or manifest exception is needed. Shell settings and workflow pages not delivered by W5.3 are visibly unavailable; this record does not choose components for future surfaces.
 
-## Interactive acceptance — NOT RUN (SSH Session 0)
+## Interactive acceptance
 
 Use a signed internal package and a disposable Windows desktop account on Windows 11 24H2. Record OS, architecture, package and observations under `swarmstr-5v4ua.24`:
 
@@ -21,6 +21,19 @@ Use a signed internal package and a disposable Windows desktop account on Window
 - Open windows on two profiles, include a valid system-trusted WSS endpoint, and verify active subscriptions through close/minimize, taskbar restore, profile switching and explicit Quit. Confirm the daemon stays alive and pending approvals are not modified. The automated WSS test verifies refusal of untrusted TLS; it does not qualify acceptance of a deployed certificate chain.
 
 The headless lifecycle tests exercise the workspace model, not WinUI rendering or Narrator. ARM64 package construction and interactive installation are separate checks. Hosted CI and x64 runtime results must be recorded separately from the ARM64 VM.
+
+### Windows 11 ARM64 VM — 2026-12-27 (`swarmstr-vdwm9`)
+
+Windows 11 Pro build 26300, disposable standard-user RDP session from the Linux VM, unpackaged Release app from `37fb06e0` (unchanged Windows sources at `740fd0b7`). See the [manual QA report](../../docs/reviews/desktop-manual-qa-2026-12-27.md#windows-arm64--swarmstr-vdwm9) for receipts, exits and cleanup. **G5 is not qualified.**
+
+| Check | Result | Observation |
+|---|---|---|
+| Native routes and UIA labels | PASS for disconnected navigation only | UI Automation selected Overview, Chat, Tasks, Routines, Library, Capabilities, Connections, Settings, Diagnostics and Workspace. The shell exposed **Daemon profile** with help text **Select daemon**, and **No active daemon**. Connected session/history controls and pairing-dialog return focus are unverified. |
+| Narrator | PARTIAL | Started Narrator in the disposable session; route names and profile help text were inspected through UIA. No spoken announcements were captured; the managed UIA probe did not establish `LiveSetting` behavior. |
+| High contrast | PARTIAL | Turned on the OS contrast flag (`126 → 127`) and restored it (`126`). No confirmed foreground capture, so page legibility, focus indicators and overflow remain unqualified. |
+| Narrow keyboard focus | BLOCKED | The window resize was accepted, but Tab/Shift+Tab focus readings belonged to the OS **Lock** control, not Metiq. UIA route selection is not evidence of keyboard traversal. |
+| Trusted interactive WSS | FAIL for this attempt | The exact disposable CA was installed in the test user's root store. After **Pair**, Metiq displayed **Pairing was not confirmed** rather than **Connected**. The run did not distinguish TLS, credential entry and pairing admission; no product root cause is assigned. Multi-profile and minimize/restore/Quit subscription checks were not run. |
+| Signed MSIX / x64 | NOT RUN | MSIX installation belongs to W8.5. No x64 execution in this ARM64 run. |
 
 ## W7.2 Connections (swarmstr-5v4ua.39)
 
