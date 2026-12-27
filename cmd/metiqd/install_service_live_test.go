@@ -16,6 +16,18 @@ func TestInstallerSystemdLive(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getenv("METIQ_INSTALL_SYSTEMD_LIVE") != "1" {
 		t.Skip("requires an unprivileged Linux user manager with no installed metiqd unit")
 	}
+	testInstallerNativeService(t)
+}
+
+func TestInstallerLaunchdLive(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("METIQ_INSTALL_LAUNCHD_LIVE") != "1" {
+		t.Skip("requires a macOS GUI launchd domain; uses a test-unique service label")
+	}
+	testInstallerNativeService(t)
+}
+
+func testInstallerNativeService(t *testing.T) {
+	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Fatal("requires an unprivileged user")
 	}
@@ -50,7 +62,7 @@ func TestInstallerSystemdLive(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "python3", "-B", "scripts/release/installer-e2e.py")
 	cmd.Dir = "../.."
-	cmd.Env = append(os.Environ(), "METIQ_INSTALL_SYSTEMD_CONFIG="+dir)
+	cmd.Env = append(os.Environ(), "METIQ_INSTALL_NATIVE_CONFIG="+dir)
 	out, err := cmd.CombinedOutput()
 	t.Log(string(out))
 	if err != nil {

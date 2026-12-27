@@ -3,6 +3,7 @@ package installer
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto"
@@ -17,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -175,6 +177,34 @@ func (s *serviceFixture) Start(context.Context) error {
 	return nil
 }
 
+// This service stands in for a running supervisor. Stop is called only after
+// the installer has durably written its activation record, before switching.
+type interruptedActivationService struct{ serviceFixture }
+
+func (*interruptedActivationService) Stop(context.Context) error {
+	fmt.Println("ready to stop service")
+	_, err := io.Copy(io.Discard, os.Stdin)
+	return errors.Join(errors.New("crash checkpoint released without killing installer"), err)
+}
+
+func TestActivationCrashChild(t *testing.T) {
+	archive := os.Getenv("METIQ_INSTALL_CRASH_ARCHIVE")
+	if archive == "" {
+		return
+	}
+	prefix := os.Getenv("METIQ_INSTALL_CRASH_PREFIX")
+	svc := &interruptedActivationService{serviceFixture{prefix: prefix, running: true}}
+	opts := Options{
+		Prefix: prefix,
+		Home:   os.Getenv("METIQ_INSTALL_CRASH_HOME"),
+		Identity: releasetrust.Identity{RSAKeys: []string{
+			os.Getenv("METIQ_INSTALL_CRASH_KEY"),
+		}},
+		ResolveService: func(context.Context, string) (Service, error) { return svc, nil },
+	}
+	t.Fatalf("installer survived crash checkpoint: %v", opts.InstallArchive(t.Context(), archive, "v1.0.2"))
+}
+
 func TestUpgradeRollbackKeepsConfig(t *testing.T) {
 	root := t.TempDir()
 	opts := Options{Prefix: filepath.Join(root, "prefix with spaces"), Home: root}
@@ -268,6 +298,37 @@ func TestUpgradeRollbackKeepsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.running = true
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestActivationCrashChild$")
+	child.Env = append(os.Environ(), "METIQ_INSTALL_TEST_TAG=v1.0.2",
+		"METIQ_INSTALL_CRASH_ARCHIVE="+v2, "METIQ_INSTALL_CRASH_PREFIX="+opts.Prefix,
+		"METIQ_INSTALL_CRASH_HOME="+opts.Home, "METIQ_INSTALL_CRASH_KEY="+opts.Identity.RSAKeys[0])
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready, readErr := bufio.NewReader(stdout).ReadString('\n')
+	killErr := child.Process.Kill()
+	waitErr := child.Wait()
+	if readErr != nil || strings.TrimSpace(ready) != "ready to stop service" || killErr != nil || waitErr == nil || ctx.Err() != nil {
+		t.Fatalf("activation interruption: checkpoint=%q read=%v kill=%v wait=%v context=%v", ready, readErr, killErr, waitErr, ctx.Err())
+	}
+	journal := filepath.Join(opts.root(), pendingName)
+	if _, err := os.Stat(journal); err != nil {
+		t.Fatalf("activation journal missing after crash: %v", err)
+	}
+	if got, err := installlayout.Active(opts.Prefix); err != nil || got != before {
+		t.Fatalf("activation crash changed active generation: %q: %v", got, err)
+	}
 	if err := install("v1.0.2", v2); err == nil || !strings.Contains(err.Error(), "restored previous generation") {
 		t.Fatalf("rollback: %v", err)
 	}
@@ -277,6 +338,9 @@ func TestUpgradeRollbackKeepsConfig(t *testing.T) {
 	opts.Health = nil
 	if err := install("v1.0.2", v2); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("activation journal not cleared after retry: %v", err)
 	}
 	if err := install("v1.0.1", v1); err == nil {
 		t.Fatal("accepted downgrade")

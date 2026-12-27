@@ -269,8 +269,12 @@ enum DesktopIcon: String {
         center.delegate = self
         center.setNotificationCategories(Set(NotificationRoute.Section.allCategories))
         Task {
-            let settings = await center.notificationSettings()
-            notificationPermission = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            notificationPermission = await withCheckedContinuation { continuation in
+                center.getNotificationSettings { settings in
+                    let status = settings.authorizationStatus
+                    continuation.resume(returning: status == .authorized || status == .provisional)
+                }
+            }
         }
     }
 

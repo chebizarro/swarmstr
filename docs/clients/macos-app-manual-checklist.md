@@ -130,3 +130,14 @@ No native capture commands, canvas surfaces, system notification actions,
 local Nostr private-key signing, or service controls are installed. Signed/bundled helpers,
 verified self-install and updates remain release work. No transcript, approvals,
 questions, or previews are persisted by the app.
+
+## Signed release qualification (phases 8–10)
+
+The developer-bundle limits above are not signed-release acceptance. Use a disposable GUI login, home, Keychain access group, app bundle identifier, launchd label and loopback ports. Record architecture, artifact digests, signing/notarization results, service label/PID, exits and cleanup in [G8](desktop-gates/G8.md). Never open the operator’s installed Metiq bundle or use their vault.
+
+| Scenario | What to verify |
+|---|---|
+| Install | Verify Developer ID, notarization and bundled helper pairing. Exercise fresh and existing/live installations. Record both stable helper versions and the daemon’s PID/readiness; retain profiles, bootstrap and config. Kill at staging and activation boundaries in separate runs, observe recovery and retry. |
+| Update and rollback | Accept a signed Sparkle update in the real app; verify bundle version, signature, relaunch and data preservation. Independently roll back the verified CLI/daemon pair with `metiq update rollback`; verify the restored versions, service and data. Do not expect Sparkle to downgrade the app. |
+| Background versus Quit | Close the last window and reopen without dropping a daemon-owned run. Quit via Command-Q (or send an Apple Event to the disposable bundle ID); confirm the app exits and launchd still reports the same running daemon PID. Check login item opt-in, hotkey collision fallback and stale links. |
+| Accessibility | Use VoiceOver and Full Keyboard Access, including toolbar, background restore, onboarding, progress, failure and update prompts. Check focus return, dark/light and increased contrast. Where enabled, verify microphone denial and device change, terminal resize and accessible focus escape, web-component keyboard access, and memory graph node/edge/filter navigation and two-device pairing/revocation. Record disabled capabilities explicitly. |
