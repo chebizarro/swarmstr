@@ -368,6 +368,8 @@ def main(work):
                              METIQ_TEST_INSTALL_OPTIONS=json.dumps(options))
             run("pwsh", "-NoProfile", "-NonInteractive", "-File",
                 ROOT / "scripts/release/testdata/invoke-installer.ps1", env=shell_env, fail=fail, expected=expected)
+            leftovers = sorted(p.name for p in runtime.glob("metiq-install-*"))
+            assert not leftovers, f"Windows bootstrap left transaction scratch: {leftovers}"
         else:
             options = ["--tag", common[0], "--prefix", common[1], "--base-url", common[2], "--no-desktop"]
             if dry:
