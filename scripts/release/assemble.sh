@@ -12,7 +12,15 @@ ref=$1
 identity=$(python3 -B "$here/metadata.py" identity -- "$ref")
 read -r tag number commit SOURCE_DATE_EPOCH <<< "$identity"
 if [[ $ref != --dry-run* ]]; then
-  go run ./cmd/release-trust check-pins
+  if [[ ${RELEASE_UNSIGNED_PRERELEASE:-} == 1 ]]; then
+    # The release producer's unsigned-linux lane: prerelease tags only. The
+    # binaries carry no production trust roots, so `metiq update` and the
+    # pinned installers refuse them; only the Linux packages are published.
+    [[ $tag == *-* ]] || { echo 'unsigned builds are only allowed for prerelease tags' >&2; exit 2; }
+    echo "$tag: unsigned prerelease build; production trust pins not required"
+  else
+    go run ./cmd/release-trust check-pins
+  fi
 fi
 export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
 umask 022

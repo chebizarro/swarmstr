@@ -91,6 +91,7 @@ jobs:
           - { target: windows-arm64, runner: ubuntu-24.04 }
     env: &build_env
       RELEASE_RUN: ci
+      RELEASE_UNSIGNED_PRERELEASE: ${{ github.event_name == 'push' && needs.release-tests.outputs.lane == 'unsigned-linux' && '1' || '' }}
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_LINUX_FORMAT: ${{ startsWith(matrix.target, 'linux-') && 'deb' || '' }}
       RELEASE_REPRO_CHECK: '1'
@@ -205,6 +206,7 @@ jobs:
         shell: bash
     env:
       RELEASE_RUN: rpm
+      RELEASE_UNSIGNED_PRERELEASE: ${{ github.event_name == 'push' && needs.release-tests.outputs.lane == 'unsigned-linux' && '1' || '' }}
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_LINUX_FORMAT: rpm
     steps:
