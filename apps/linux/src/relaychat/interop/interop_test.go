@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,13 +136,24 @@ func runNative(t *testing.T, fixture, mode string) {
 	input := make(chan nostr.Event, 1)
 	ingress := make(chan nostr.Event, 1)
 	var connections atomic.Int32
+	// httptest.Server.Close does not wait for hijacked (websocket) handlers,
+	// so track them: native handlers must finish (client close observed)
+	// before the result is judged, and every handler before the test returns.
+	var handlers, nativeHandlers sync.WaitGroup
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
 		url := "ws://" + req.Host
 		if req.Header.Get("Accept") == "application/nostr+json" {
 			w.Header().Set("Content-Type", "application/nostr+json")
 			_, _ = fmt.Fprint(w, `{"supported_nips":[42,59],"limitation":{"auth_required":true,"payment_required":`+fmt.Sprint(mode == "ineligible")+`}}`)
 			return
+		}
+		daemonPath := req.URL.Path == "/daemon"
+		if !daemonPath {
+			nativeHandlers.Add(1)
+			defer nativeHandlers.Done()
 		}
 		conn, err := websocket.Accept(w, req, nil)
 		if err != nil {
@@ -150,8 +162,11 @@ func runNative(t *testing.T, fixture, mode string) {
 		}
 		defer conn.CloseNow()
 		r := relayScript{ctx, conn}
-		if req.URL.Path == "/daemon" {
+		if daemonPath {
 			err = serveGoFixture(r, url+"/daemon", daemon.PublicKey.Hex(), ingress)
+			if ctx.Err() != nil {
+				err = nil // daemon relay is torn down by cancel at test end
+			}
 		} else {
 			n := connections.Add(1)
 			err = serveNative(r, url, n, mode, transport, outsider.Keyer, outsider.PublicKey, client, input, ingress)
@@ -161,6 +176,7 @@ func runNative(t *testing.T, fixture, mode string) {
 		}
 	}))
 	defer server.Close()
+	defer handlers.Wait()
 	stopped := make(chan struct{})
 	if mode == "exchange" {
 		go func() {
@@ -181,6 +197,7 @@ func runNative(t *testing.T, fixture, mode string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("native client: %v\n%s", err, output)
 	}
+	nativeHandlers.Wait()
 	want := int32(1)
 	if mode == "reconnect" {
 		want = 2
