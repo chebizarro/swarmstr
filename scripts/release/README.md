@@ -2,7 +2,7 @@
 
 Use GitHub Actions **Run workflow** to rehearse the entire unsigned matrix
 without publishing. Pushing a protected `vMAJOR.MINOR.PATCH` tag builds from
-that exact commit and publishes the validated candidate to GitHub Releases.
+that exact commit; publication requires [signed release provisioning](../../docs/install/signed-releases.md).
 Tags ending in `-alpha.N`, `-beta.N` or `-rc.N` publish as prereleases, not as
 `latest`. The older Docker workflow still handles container images separately.
 
@@ -18,7 +18,7 @@ From a native macOS or Linux checkout, with `bash`, `git`, Go, and Python ≥3.1
 
 ```sh
 bash scripts/release/assemble.sh --dry-run
-# Or supply an existing release tag at a clean HEAD:
+# An existing release tag also requires production pins and a clean HEAD:
 bash scripts/release/assemble.sh v1.2.3
 ```
 
@@ -74,59 +74,19 @@ metadata is a project-license placeholder pending owner confirmation; included
 nostrc and nsync notices are carried in the desktop package. Older distro
 compatibility beyond the build baselines is not asserted without install tests.
 
-`release-candidate` is an Actions artifact containing the platform assets,
-`SHA256SUMS` and `manifest.unsigned.json`. The latter has the 8.3
-schema (`schema_version`, `tag`, `commit`, and an ordered array of name, OS,
-arch, component, byte size and SHA-256). It is **not** a trust assertion or
-install authority. CI fails if a required asset is missing or unexpected.
-Hashes are taken after any protected platform finalization. The publish job
-rechecks `SHA256SUMS` and uploads the same files to GitHub Releases. Linux
-package filenames use the tag without `v` (e.g. `metiq_0.1.0-alpha.1_amd64.deb`
-and `metiq-0.1.0-alpha.1-1.x86_64.rpm`). Inside both packages, the version is
-`0.1.0~alpha.1`, which sorts before `0.1.0`; desktop dependencies require that
-exact native package version. Stable package names and versions are unchanged.
-Archives, disk images and embedded release tags use the full tag; the macOS
-bundle version fields use the numeric core.
+Linux package filenames use the tag without `v`; inside the packages,
+prerelease versions use `~` and desktop packages depend on that exact native
+version. Archives, disk images and embedded release tags use the full tag.
+The macOS bundle version fields use the numeric core.
 
-Stable tags require all 16 platform assets. GitHub prereleases can omit both
-assets for a Darwin target whose build fails or is cancelled. Linux and Windows
-remain required, as does signing success when signing is enabled. Prerelease
-manifests list `missing_targets`; the release notes also identify any missing
-targets. Prerelease `SHA256SUMS` covers the manifest and every published
-platform asset (not itself).
+Protected tags, including prereleases, require all 16 assets, platform
+finalization, exact-byte manifest signature and both signed Sparkle feeds.
+An unsigned dispatch uploads only `unsigned-rehearsal` and never publishes.
+With `omit_darwin_arm64=true`, dispatch exercises the synthetic partial
+prerelease and logs `Missing prerelease target: darwin-arm64`.
 
-To exercise the partial path without a tag or publication, dispatch the release
-workflow with `omit_darwin_arm64=true`. This skips the ARM Mac build and uses
-the synthetic `v0.0.0-alpha.0` identity. The manifest job should log
-`Missing prerelease target: darwin-arm64` and upload `release-candidate`;
-signing and publishing should both be skipped.
-
-## 8.3 adapter boundary
-
-Only the GitHub Release publish job has `contents: write`.
-`workflow_dispatch` and local assembly never use signing credentials. On
-protected tag pushes only, the repository
-variable `METIQ_RELEASE_SIGNING_ENABLED=true` enables a separate job using the
-`release-signing` environment. Configure that environment with release tag
-restrictions and required reviewers before enabling it. Its inputs are the
-tested unsigned build stages; it does not rebuild the executables. The job
-only passes the relevant platform credential to the adapter step. Missing
-credentials log a skip. A present credential with a missing adapter or an
-adapter failure is a hard error, not a successful signature.
-
-8.3 supplies the executable behavior behind these shell adapters under
-`scripts/release/hooks/` and defines the opaque secret format for each:
-
-| Environment secret | Adapter arguments and responsibility |
-| --- | --- |
-| `METIQ_MAC_SIGN_CREDENTIALS` | `macos-sign.sh BIN_DIR APP_PATH`: sign standalone helpers, copy the signed bytes into `Contents/Helpers`, sign and verify the app inside-out with Developer ID and the necessary entitlements. Use a disposable signing keychain on the runner. |
-| `METIQ_MAC_NOTARY_CREDENTIALS` | `macos-notarize.sh DMG`: after Developer ID signing and image creation, submit, require acceptance, staple and validate the final image. |
-| `METIQ_WINDOWS_SIGN_CREDENTIALS` | `windows-sign.sh METIQ_EXE METIQD_EXE`: apply and verify Authenticode in place before ZIP creation. This adapter runs on Linux; use a compatible tool/service or move the signing lane to Windows in 8.3. |
-
-Release-manifest signatures cover all platforms, including Linux. The release
-owner, key provisioning, signed manifest, appcast and signed update path remain
-8.3/8.4 work. GitHub Releases can publish unsigned assets; `SHA256SUMS` detects
-byte mismatches but is not a signature.
+See [signed releases](../../docs/install/signed-releases.md) for the
+signing environment, owner material, verification and key rotation.
 
 ## Nix release candidates (GRASP CI)
 

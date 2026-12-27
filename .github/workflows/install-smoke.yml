@@ -7,6 +7,8 @@ on:
     paths:
       - "scripts/install.sh"
       - "scripts/test-install-sh-local.sh"
+      - "scripts/release/**"
+      - "internal/releasetrust/**"
       - "cmd/metiq/onboard_cmd.go"
       - "scripts/docker/install-sh-smoke/**"
       - "scripts/docker/install-sh-nonroot/**"
@@ -51,15 +53,14 @@ jobs:
           DRY_RUN=1 bash scripts/install.sh
           echo "install.sh dry-run passed"
 
-      - name: Install from a local 8.2 release fixture (checksum, archive safety, onboarding handoff)
+      - name: Install from a local signed release fixture (verification, downgrade, archive safety, onboarding handoff)
         run: bash scripts/test-install-sh-local.sh
 
       - name: Install native desktop fixture on Ubuntu 24.04
         run: |
           docker run --rm \
-            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
-            -v "$PWD/scripts/docker/install-sh-smoke/desktop.sh:/opt/desktop.sh:ro" \
-            ubuntu:24.04 bash /opt/desktop.sh /opt/install.sh
+            -v "$PWD:/opt/src:ro" \
+            ubuntu:24.04 bash /opt/src/scripts/docker/install-sh-smoke/desktop.sh /opt/src/scripts/install.sh /opt/src
 
       - name: Validate install.sh syntax (shellcheck)
         run: |

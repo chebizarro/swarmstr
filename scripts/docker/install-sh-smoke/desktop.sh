@@ -2,12 +2,13 @@
 # Run as root only inside a disposable Ubuntu 24.04 container.
 set -euo pipefail
 installer=$1
+repo=$2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 chmod 755 "$work"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl
+apt-get install -y --no-install-recommends ca-certificates curl openssl python3
 useradd -m tester
 
 # A session marker selects the desktop path without launching a GUI.
@@ -30,7 +31,7 @@ printf 'tester ALL=(root) NOPASSWD: /usr/bin/apt-get\n' > /etc/sudoers.d/metiq-s
 chmod 440 /etc/sudoers.d/metiq-smoke
 
 out=$(run_install --version "$tag" --dry-run)
-assert_output "verify $cli and $desktop against SHA256SUMS"
+assert_output "verify $cli and $desktop against the signed manifest"
 assert_output 'sudo apt-get install -y both packages (CLI in /usr/bin)'
 out=$(run_install --dry-run)
 assert_output 'latest stable or newest prerelease'
@@ -47,7 +48,11 @@ mkdir -p "$work/release" "$work/cli/DEBIAN" "$work/cli/usr/bin" \
   "$work/desktop/DEBIAN" "$work/desktop/usr/bin" "$work/desktop/usr/share/applications"
 cat > "$work/cli/usr/bin/metiq" <<'EOF'
 #!/bin/sh
-if [ "$1" = version ]; then printf '%s\n' 'metiq version v0.0.1-alpha.2'; else exit 1; fi
+case "$1" in
+  version) printf '%s\n' 'metiq version v0.0.1-alpha.2' ;;
+  --version) printf '%s\n' 'metiqd v0.0.1-alpha.2 (fixture)' ;;
+  *) exit 1 ;;
+esac
 EOF
 cp "$work/cli/usr/bin/metiq" "$work/cli/usr/bin/metiqd"
 printf '#!/bin/sh\nexit 0\n' > "$work/desktop/usr/bin/metiq-desktop"
@@ -67,12 +72,13 @@ tar -czf "$work/release/$asset" -C "$work/cli/usr/bin" metiq metiqd
 build_desktop() {
   { control metiq-desktop; printf 'Depends: metiq (= %s), libgtk-4-1 (>= %s), libadwaita-1-0 (>= 1.5)\n' "$pkgver" "$1"; } > "$work/desktop/DEBIAN/control"
   dpkg-deb --root-owner-group --build "$work/desktop" "$work/release/$desktop"
-  (cd "$work/release" && sha256sum "$cli" "$desktop" "$asset" > SHA256SUMS)
+  python3 -B "$repo/scripts/release/fixture.py" "$work" "$tag" "$work/release"
 }
 args=(--version "$tag" --base-url "file://$work/release" --no-onboard)
 
 # An unsatisfiable GTK dependency should fall back to the unprivileged CLI install.
 build_desktop 999
+installer="$work/install.sh"
 out=$(run_install "${args[@]}" 2>&1)
 assert_output 'continuing with CLI only'
 [[ -x /home/tester/.local/bin/metiq && ! -L /home/tester/.local/bin/metiq ]]
@@ -81,7 +87,7 @@ assert_output 'continuing with CLI only'
 build_desktop 4.14
 for package in "$cli" "$desktop"; do
   cp "$work/release/$package" "$work/original"
-  printf 'tampered\n' >> "$work/release/$package"
+  printf X | dd of="$work/release/$package" bs=1 seek=0 conv=notrunc 2>/dev/null
   if out=$(run_install "${args[@]}" 2>&1); then echo 'tampered package installed' >&2; exit 1; fi
   assert_output "checksum mismatch for $package"
   [[ ! -e /usr/bin/metiq && ! -e /usr/bin/metiq-desktop ]]

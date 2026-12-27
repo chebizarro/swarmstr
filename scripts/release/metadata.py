@@ -73,11 +73,11 @@ def grasp_matrix(tag):
     return names
 
 
-def manifest(tag, commit, directory, complete=False, *, grasp=False):
+def manifest(tag, commit, directory, complete=False, *, grasp=False, signed=False):
     expected = grasp_matrix(tag) if grasp else matrix(tag)
     entries = []
     for path in sorted(directory.iterdir()):
-        if path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:
+        if not signed and path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:
             continue
         if path.name not in expected or path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f'unexpected or empty release asset: {path.name}')
@@ -89,7 +89,7 @@ def manifest(tag, commit, directory, complete=False, *, grasp=False):
     missing = expected.keys() - {entry['name'] for entry in entries}
     result = dict(schema_version=1, tag=tag, commit=commit, artifacts=entries)
     required_missing = missing
-    if complete and not grasp and '-' in tag:
+    if complete and not grasp and not signed and '-' in tag:
         # A missing build omits both the CLI archive and desktop disk image.
         absent_darwin = {fields[:2] for fields in expected.values() if fields[0] == 'darwin'}
         absent_darwin.difference_update((entry['os'], entry['arch']) for entry in entries)
@@ -136,6 +136,7 @@ def main():
             p.add_argument('directory', type=Path)
             p.add_argument('--complete', action='store_true')
             p.add_argument('--grasp', action='store_true')
+            p.add_argument('--signed', action='store_true', help='require the full GitHub matrix and write manifest.json only')
     p = sub.add_parser('archive')
     p.add_argument('source', type=Path)
     p.add_argument('dest', type=Path)
@@ -149,7 +150,13 @@ def main():
         if args.command == 'identity':
             print(tag, number, commit, epoch)
         else:
-            result = manifest(tag, commit, args.directory, args.complete, grasp=args.grasp)
+            if args.signed and (args.grasp or args.ref in DRY_RUN_TAGS):
+                raise ValueError('signed manifests require a checked-out release tag')
+            result = manifest(tag, commit, args.directory, args.complete or args.signed, grasp=args.grasp, signed=args.signed)
+            if args.signed:
+                with (args.directory / 'manifest.json').open('x', encoding='utf-8') as out:
+                    out.write(json.dumps(result, indent=2) + '\n')
+                return
             manifest_name = 'manifest.unsigned.json'
             manifest_text = json.dumps(result, **({'separators': (',', ':')} if args.grasp else {'indent': 2})) + '\n'
             sums = ''.join(f"{a['sha256']}  {a['name']}\n" for a in result['artifacts'])

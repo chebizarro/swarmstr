@@ -11,6 +11,9 @@ fi
 ref=$1
 identity=$(python3 -B "$here/metadata.py" identity -- "$ref")
 read -r tag number commit SOURCE_DATE_EPOCH <<< "$identity"
+if [[ $ref != --dry-run* ]]; then
+  go run ./cmd/release-trust check-pins
+fi
 export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
 umask 022
 host_os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -81,6 +84,9 @@ if [[ $os == darwin ]]; then
   plutil -replace CFBundleVersion -string "$number" "$app/Contents/Info.plist"
   plutil -insert MetiqReleaseTag -string "$tag" "$app/Contents/Info.plist"
   plutil -insert MetiqReleaseCommit -string "$commit" "$app/Contents/Info.plist"
+  if [[ $ref != --dry-run* ]]; then
+    python3 -B "$here/sparkle-plist.py" "$app/Contents/Info.plist" "$tag" "$arch"
+  fi
 fi
 if [[ $os == linux && $format != none ]]; then
   bash "$here/linux-packages.sh" "$out" "${tag#v}" "$arch" "$format"
