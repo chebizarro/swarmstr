@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	nostr "fiatjaf.com/nostr"
+	"metiq/internal/agent"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/store/state"
 
@@ -14,7 +15,9 @@ import (
 )
 
 type inboundTurnMeta struct {
-	renderedBlock string
+	renderedBlock     string
+	boardInstructions string
+	boardResult       func(agent.TurnResult, error, []state.UsageAttempt)
 }
 
 // buildInboundMeta builds a nostrmeta.Metadata from an InboundDM.

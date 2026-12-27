@@ -10,7 +10,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
+
+	"git.sharegap.net/cascadia/cascadia-go/board"
 
 	"metiq/internal/store/state"
 )
@@ -130,8 +133,26 @@ func validateFleetTasks(cfg state.FleetTasksConfig) []error {
 			errs = append(errs, fmt.Errorf("fleet_tasks.arbiter_pubkey must be in trusted_pubkeys"))
 		}
 	}
-	if cfg.Intake.Enabled && (!cfg.Enabled || arbiter == "") {
-		errs = append(errs, fmt.Errorf("fleet_tasks.intake requires enabled fleet_tasks and arbiter_pubkey"))
+	if b := cfg.Board; b != nil {
+		if arbiter != "" {
+			errs = append(errs, fmt.Errorf("fleet_tasks.board and arbiter_pubkey are mutually exclusive"))
+		}
+		if err := validateRelayURL(b.Relay); err != nil {
+			errs = append(errs, fmt.Errorf("fleet_tasks.board.relay: %w", err))
+		}
+		validateKeys("fleet_tasks.board.relay_pubkey", []string{b.RelayPubkey})
+		validateKeys("fleet_tasks.board.issuers", b.Issuers)
+		if len(b.Issuers) == 0 {
+			errs = append(errs, fmt.Errorf("fleet_tasks.board.issuers requires at least one board owner"))
+		}
+		for _, role := range cfg.Intake.Roles {
+			if !slices.Contains(board.Roles(), role) {
+				errs = append(errs, fmt.Errorf("fleet_tasks.intake.roles: unknown role %q", role))
+			}
+		}
+	}
+	if cfg.Intake.Enabled && (!cfg.Enabled || (arbiter == "" && cfg.Board == nil)) {
+		errs = append(errs, fmt.Errorf("fleet_tasks.intake requires enabled fleet_tasks and either board or arbiter_pubkey"))
 	}
 	if cfg.Intake.MaxConcurrent < 0 {
 		errs = append(errs, fmt.Errorf("fleet_tasks.intake.max_concurrent cannot be negative"))
@@ -176,7 +197,7 @@ func validateFleetTasks(cfg state.FleetTasksConfig) []error {
 		}
 		seenRelays[trimmed] = struct{}{}
 	}
-	if cfg.Enabled {
+	if cfg.Enabled && cfg.Board == nil {
 		if len(cfg.TrustedPubKeys) == 0 {
 			errs = append(errs, fmt.Errorf("fleet_tasks.trusted_pubkeys is required when enabled"))
 		}

@@ -4661,6 +4661,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			return
 		}
 		if !acquired {
+			if meta.boardResult != nil {
+				return
+			} // Never queue a grant-scoped turn as an ordinary DM.
+
 			switch queueSettings.Mode {
 			case "steer":
 				handleBusySteer(steeringMailboxes, sessionDMQ, queueSettings, activeRunSteeringInput{
@@ -4912,6 +4916,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
 		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
+		if meta.boardInstructions != "" {
+			staticSystemPrompt = joinPromptSections(staticSystemPrompt, meta.boardInstructions)
+		}
 		// Inject Nostr message metadata block (if available).
 		if meta.renderedBlock != "" {
 			turnContext = joinPromptSections(turnContext, meta.renderedBlock)
@@ -5093,6 +5100,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
 		usage := &agent.UsageRecorder{}
+		if meta.boardResult != nil {
+			defer func() { meta.boardResult(turnResult, turnErr, usage.Attempts()) }()
+		}
 		usageCtx := agent.WithUsageRecorder(turnCtx, usage)
 		turnResult, turnErr = processTurnWithChatOutput(usageCtx, activeRuntime, baseTurn, projection)
 		defer func() {
@@ -6004,7 +6014,17 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 
-		if liveCfg.FleetTasks.Enabled && controlServices.relay.keyer != nil && controlServices.tasks.ledger != nil {
+		if liveCfg.FleetTasks.Enabled && liveCfg.FleetTasks.Board != nil {
+			if liveCfg.FleetTasks.Intake.Enabled {
+				stopBoard := startFleetBoardIntake(ctx, liveCfg.FleetTasks, controlServices.relay.keyer, daemonservice.StateDir(homeDir),
+					func(ctx context.Context, turn taskspkg.BoardTurn, instructions, text string, complete func(agent.TurnResult, error, []state.UsageAttempt)) {
+						dmRunAgentTurnRef(ctx, "fleet-board:"+turn.Task.ID.Hex(), turn.Task.PubKey.Hex(), text,
+							turn.Grant.ID.Hex(), int64(turn.Grant.CreatedAt), nil, "", turnToolConstraints{},
+							inboundTurnMeta{boardInstructions: instructions, boardResult: complete})
+					})
+				defer stopBoard()
+			}
+		} else if liveCfg.FleetTasks.Enabled && controlServices.relay.keyer != nil && controlServices.tasks.ledger != nil {
 			fleetPool := nip51Pool
 			if controlServices.relay.hub != nil {
 				fleetPool = controlServices.relay.hub.Pool()

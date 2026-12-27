@@ -63,10 +63,11 @@ func (p *Pool) CheckRelay(ctx context.Context, url string) error {
 }
 
 type PublishResult struct {
-	RelayURL string
-	Relay    *nostr.Relay
-	Error    error
-	Message  string
+	RelayURL     string
+	Relay        *nostr.Relay
+	Error        error
+	Message      string
+	Acknowledged bool // at least one explicit EVENT OK was received
 }
 
 func prefix(reason string) string {
@@ -87,7 +88,7 @@ func backoff(ctx context.Context, retry int) bool {
 
 const rateRetries = 3
 
-func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) PublishResult {
+func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event, retryRateLimit bool) PublishResult {
 	out := PublishResult{RelayURL: url}
 	ctx, done := p.operationContext(ctx)
 	defer done()
@@ -104,6 +105,7 @@ func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) Publish
 			out.Error = err
 			return out
 		}
+		out.Acknowledged = true
 		out.Message = ack.Reason
 		if ack.OK {
 			out.Error = nil
@@ -125,7 +127,7 @@ func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) Publish
 				return out
 			}
 		case "rate-limited":
-			if retry >= rateRetries {
+			if !retryRateLimit || retry >= rateRetries {
 				return out
 			}
 			log.Printf("relay %s OK=false: %s", url, ack.Reason)
@@ -490,6 +492,16 @@ type Subscription struct {
 func (s *Subscription) Unsub() { s.cancel() }
 
 func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *Subscription {
+	return p.subscribeRelay(ctx, url, f, true)
+}
+
+// SubscribeRelayOnce exposes the end of a connection generation rather than
+// reconnecting internally. The caller must establish a new EOSE barrier.
+func (p *Pool) SubscribeRelayOnce(ctx context.Context, url string, f nostr.Filter) *Subscription {
+	return p.subscribeRelay(ctx, url, f, false)
+}
+
+func (p *Pool) subscribeRelay(ctx context.Context, url string, f nostr.Filter, reconnect bool) *Subscription {
 	ctx, cancel := context.WithCancel(ctx)
 	events := make(chan nostr.Event)
 	eose := make(chan struct{})
@@ -498,7 +510,7 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 		defer close(events)
 		defer cancel()
 		reached := false
-		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, func(evt *nostr.Event) bool {
+		p.runSubscription(ctx, nostr.NormalizeURL(url), f, reconnect, func(evt *nostr.Event) bool {
 			if evt == nil {
 				if !reached {
 					reached = true
@@ -533,9 +545,15 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 
 // PublishRelay publishes to a single endpoint, with the same response handling as PublishMany.
 func (p *Pool) PublishRelay(ctx context.Context, url string, evt nostr.Event) PublishResult {
-	result := p.publish(ctx, nostr.NormalizeURL(url), evt)
+	result := p.publish(ctx, nostr.NormalizeURL(url), evt, true)
 	if result.Error != nil {
 		log.Printf("relay %s publish: %v", result.RelayURL, result.Error)
 	}
 	return result
+}
+
+// PublishRelayOnce does not retry admission refusals other than the NIP-42
+// exchange. Acknowledged distinguishes explicit refusal from lost transport.
+func (p *Pool) PublishRelayOnce(ctx context.Context, url string, evt nostr.Event) PublishResult {
+	return p.publish(ctx, nostr.NormalizeURL(url), evt, false)
 }

@@ -61,3 +61,34 @@ func TestFleetTasksConfigFailsClosed(t *testing.T) {
 		t.Fatalf("expected fleet validation failures, got %v", errs)
 	}
 }
+
+func TestFleetBoardConfig(t *testing.T) {
+	pk := strings.Repeat("a", 64)
+	file := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"fleet_tasks":{"enabled":true,"board":{"relay":"wss://board.example","relay_pubkey":"` + pk + `","issuers":["` + pk + `"]},"intake":{"enabled":true,"roles":["ops"],"skills_dir":"/example/skills"}}}`
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := LoadConfigFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := ValidateConfigDoc(doc); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	cfg := doc.FleetTasks
+	if cfg.Board == nil || cfg.Board.RelayPubkey != pk || len(cfg.Board.Issuers) != 1 || len(cfg.Intake.Roles) != 1 || cfg.Intake.Roles[0] != "ops" || cfg.Intake.SkillsDir != "/example/skills" {
+		t.Fatalf("board config not loaded: %+v", cfg)
+	}
+	cfg.ArbiterPubkey = pk
+	cfg.TrustedPubKeys = []string{pk}
+	if errs := validateFleetTasks(cfg); len(errs) != 1 || !strings.Contains(errs[0].Error(), "mutually exclusive") {
+		t.Fatalf("mixed modes not rejected: %v", errs)
+	}
+	cfg.ArbiterPubkey = ""
+	cfg.Intake.Roles = []string{"not-a-role"}
+	cfg.Board.Issuers = nil
+	if errs := validateFleetTasks(cfg); len(errs) != 2 {
+		t.Fatalf("bad roles and missing issuer not rejected: %v", errs)
+	}
+}
