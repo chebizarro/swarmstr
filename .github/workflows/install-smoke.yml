@@ -17,6 +17,12 @@ on:
     branches: [master, feature/desktop-app]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      # String, not boolean: on push/PR events `inputs` is null, and null == false.
+      include_macos:
+        description: Include the hosted macOS installer lanes
+        type: string
+        default: 'true'
 
 concurrency:
   group: install-smoke-${{ github.workflow }}-${{ github.ref }}
@@ -30,13 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-amd64, runner: ubuntu-24.04 }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm }
-          - { target: darwin-amd64, runner: macos-15-intel }
-          - { target: darwin-arm64, runner: macos-15 }
-          - { target: windows-amd64, runner: windows-2025 }
-          - { target: windows-arm64, runner: windows-11-arm }
+        # The release producer passes include_macos=false while hosted macOS
+        # runners are outside the release gate (METIQ_RELEASE_MACOS).
+        include: ${{ fromJSON(inputs.include_macos == 'false' && '[{"target":"linux-amd64","runner":"ubuntu-24.04"},{"target":"linux-arm64","runner":"ubuntu-24.04-arm"},{"target":"windows-amd64","runner":"windows-2025"},{"target":"windows-arm64","runner":"windows-11-arm"}]' || '[{"target":"linux-amd64","runner":"ubuntu-24.04"},{"target":"linux-arm64","runner":"ubuntu-24.04-arm"},{"target":"darwin-amd64","runner":"macos-15-intel"},{"target":"darwin-arm64","runner":"macos-15"},{"target":"windows-amd64","runner":"windows-2025"},{"target":"windows-arm64","runner":"windows-11-arm"}]') }}
     defaults:
       run:
         shell: bash

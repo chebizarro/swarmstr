@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+from os import environ
 from pathlib import Path
 import re
 import shutil
@@ -73,12 +74,24 @@ def grasp_matrix(tag):
     return names
 
 
+def omitted_os():
+    # The release producer sets RELEASE_OMIT_OS=darwin while hosted macOS
+    # runners are outside the release gate; only darwin may be omitted.
+    value = environ.get('RELEASE_OMIT_OS', '').strip()
+    if value not in ('', 'darwin'):
+        raise ValueError(f'RELEASE_OMIT_OS may only be empty or darwin, not {value!r}')
+    return value
+
+
 def manifest(tag, commit, directory, complete=False, *, grasp=False, signed=False):
     expected = grasp_matrix(tag) if grasp else matrix(tag)
+    omit = omitted_os()
     if signed:
         for arch in ('amd64', 'arm64'):
             expected[f'Metiq-{tag}-windows-{arch}.msix'] = ('windows', arch, 'desktop')
             expected[f'Metiq-windows-{arch}.appinstaller'] = ('windows', arch, 'desktop')
+    if omit:
+        expected = {name: fields for name, fields in expected.items() if fields[0] != omit}
     entries = []
     for path in sorted(directory.iterdir()):
         if not signed and path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:

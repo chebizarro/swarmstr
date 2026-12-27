@@ -71,6 +71,14 @@ Use the GitHub **release-signing** environment, restricted to protected
 | `METIQ_MAC_NOTARY_CREDENTIALS` | JSON with `api_key_pem` (App Store Connect team API key), `key_id` and `issuer_id` authorized for notarization. |
 | `METIQ_WINDOWS_SIGN_CREDENTIALS` | JSON with `pkcs12_base64` (Authenticode certificate/private key and chain trusted by the signing runner) and `password`. The current adapter uses an exportable PKCS#12 and a trusted RFC 3161 timestamp; hardware/cloud signers need an owner-approved adapter. |
 
+macOS is outside the release gate by default because hosted macOS runners are
+rate limited and routinely cancelled. While the repository variable
+`METIQ_RELEASE_MACOS` is unset, the producer skips the darwin builds and
+installer lanes and omits darwin from the release matrix and manifest
+(`RELEASE_OMIT_OS=darwin`), and no Sparkle feed is generated; the
+`METIQ_MAC_*` and `METIQ_SPARKLE_PRIVATE_KEY` secrets are unused. Set
+`METIQ_RELEASE_MACOS=true` once another macOS CI/CD path is available.
+
 RSA rotation: distribute an overlap release pinned to both old and new keys,
 signed by the old key. Switch signing only after clients have the overlap
 build. Retire the old key in a later release. Sparkle embeds one key per

@@ -3,11 +3,6 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      omit_darwin_arm64:
-        description: Test a partial prerelease without scheduling the darwin-arm64 build
-        type: boolean
-        default: false
 
 concurrency:
   group: metiq-release-${{ github.ref }}
@@ -17,7 +12,13 @@ permissions:
   contents: read
 
 env:
-  RELEASE_REF: ${{ github.event_name == 'push' && github.ref_name || (inputs.omit_darwin_arm64 && '--dry-run-prerelease' || '--dry-run') }}
+  RELEASE_REF: ${{ github.event_name == 'push' && github.ref_name || '--dry-run' }}
+  # Hosted macOS runners are rate limited and routinely cancelled, so macOS is
+  # outside every release gate until there is another macOS CI/CD path. Set the
+  # repository variable METIQ_RELEASE_MACOS=true to build, test, sign and publish
+  # the darwin targets again. While it is off, darwin is omitted from the release
+  # matrix and manifest (scripts/release/metadata.py reads RELEASE_OMIT_OS).
+  RELEASE_OMIT_OS: ${{ vars.METIQ_RELEASE_MACOS != 'true' && 'darwin' || '' }}
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
@@ -52,7 +53,8 @@ jobs:
           test "${{ vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' }}" = true
           go run ./cmd/release-trust check-pins
       - run: |
-          python3 -m unittest discover -s scripts/release -p 'test_*.py'
+          # The unit tests set RELEASE_OMIT_OS themselves where they exercise it.
+          RELEASE_OMIT_OS='' python3 -m unittest discover -s scripts/release -p 'test_*.py'
           go build ./...
           go vet ./...
           go test ./cmd/metiq ./cmd/metiqd ./internal/daemonservice ./internal/releasetrust ./cmd/release-trust
@@ -142,10 +144,13 @@ jobs:
   installer-e2e:
     needs: release-tests
     uses: ./.github/workflows/install-smoke.yml
+    with:
+      include_macos: ${{ vars.METIQ_RELEASE_MACOS == 'true' && 'true' || 'false' }}
 
   # Keep separate results so a Darwin cancellation cannot mask a required build failure.
   release-build-darwin-amd64:
     needs: release-tests
+    if: vars.METIQ_RELEASE_MACOS == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 40
     strategy:
@@ -157,7 +162,7 @@ jobs:
 
   release-build-darwin-arm64:
     needs: release-tests
-    if: github.event_name != 'workflow_dispatch' || !inputs.omit_darwin_arm64
+    if: vars.METIQ_RELEASE_MACOS == 'true'
     runs-on: macos-15
     timeout-minutes: 40
     strategy:
@@ -216,14 +221,23 @@ jobs:
 
   release-sign:
     needs: [release-tests, installer-e2e, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm]
-    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    # Darwin builds are skipped while METIQ_RELEASE_MACOS is off; !cancelled()
+    # stops that skip from cascading, and every other dependency must succeed.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref_protected &&
+          vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' &&
+          needs.release-tests.result == 'success' && needs.installer-e2e.result == 'success' &&
+          needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' &&
+          (vars.METIQ_RELEASE_MACOS != 'true' ||
+           (needs.release-build-darwin-amd64.result == 'success' &&
+            needs.release-build-darwin-arm64.result == 'success')) }}
     environment: release-signing
     runs-on: ${{ matrix.target == 'darwin-amd64' && 'macos-15-intel' || matrix.target == 'darwin-arm64' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        target: [darwin-amd64, darwin-arm64, windows-amd64, windows-arm64]
+        target: ${{ fromJSON(vars.METIQ_RELEASE_MACOS == 'true' && '["darwin-amd64","darwin-arm64","windows-amd64","windows-arm64"]' || '["windows-amd64","windows-arm64"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -368,9 +382,9 @@ jobs:
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
           needs.release-tests.result == 'success' &&
           needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' &&
-          needs.release-build-darwin-amd64.result == 'success' &&
-          (needs.release-build-darwin-arm64.result == 'success' ||
-           (inputs.omit_darwin_arm64 && needs.release-build-darwin-arm64.result == 'skipped')) }}
+          (vars.METIQ_RELEASE_MACOS != 'true' ||
+           (needs.release-build-darwin-amd64.result == 'success' &&
+            needs.release-build-darwin-arm64.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -396,7 +410,15 @@ jobs:
 
   release-manifest:
     needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm, release-sign, windows-desktop]
-    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref_protected &&
+          vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' &&
+          needs.release-tests.result == 'success' && needs.release-build.result == 'success' &&
+          needs.linux-rpm.result == 'success' && needs.release-sign.result == 'success' &&
+          needs.windows-desktop.result == 'success' &&
+          (vars.METIQ_RELEASE_MACOS != 'true' ||
+           (needs.release-build-darwin-amd64.result == 'success' &&
+            needs.release-build-darwin-arm64.result == 'success')) }}
     environment: release-signing
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -429,6 +451,7 @@ jobs:
           python3 scripts/release/metadata.py manifest --signed -- "$RELEASE_REF" dist/release/final
           bash scripts/release/sign-manifest.sh dist/release/final
       - name: Generate signed Sparkle enclosures
+        if: vars.METIQ_RELEASE_MACOS == 'true'
         env:
           METIQ_SPARKLE_PRIVATE_KEY: ${{ secrets.METIQ_SPARKLE_PRIVATE_KEY }}
         run: |

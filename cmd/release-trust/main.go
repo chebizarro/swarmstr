@@ -71,6 +71,15 @@ func run(args []string) error {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		name := "Metiq-" + tag + "-darwin-" + arch + ".dmg"
+		out := filepath.Join(dir, "appcast-"+arch+".xml")
+		if !manifestHasAsset(m, name) {
+			// macOS can be omitted from a release (METIQ_RELEASE_MACOS off). The
+			// signed manifest then lists no disk image, so no feed may exist.
+			if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("Sparkle feed without a manifest disk image: " + out)
+			}
+			continue
+		}
 		if err := m.VerifyAsset(dir, name, "darwin", arch, "desktop"); err != nil {
 			return err
 		}
@@ -78,7 +87,6 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		out := filepath.Join(dir, "appcast-"+arch+".xml")
 		url := id.ReleasesURL() + "/download/" + tag + "/" + name
 		if signer != nil {
 			doc := appcast(tag, url, len(payload), ed25519.Sign(signer, payload))
@@ -90,6 +98,15 @@ func run(args []string) error {
 		}
 	}
 	return nil
+}
+
+func manifestHasAsset(m releasetrust.Manifest, name string) bool {
+	for _, a := range m.Artifacts {
+		if a.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func sparkleSigner(secret string, pub ed25519.PublicKey) (ed25519.PrivateKey, error) {

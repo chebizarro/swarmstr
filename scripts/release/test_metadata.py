@@ -174,6 +174,32 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'incomplete asset set: .*darwin-arm64'):
                 metadata.manifest(TAG, COMMIT, path, complete=True)
 
+    def test_omitted_darwin_is_absent_from_every_manifest_mode(self):
+        for tag, signed in (('v1.2.3', True), ('v1.2.3', False), ('v0.1.0-alpha.12', False)):
+            with self.subTest(tag=tag, signed=signed), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict('os.environ', {'RELEASE_OMIT_OS': 'darwin'}):
+                path = Path(tmp)
+                names = {name for name, fields in metadata.matrix(tag).items() if fields[0] != 'darwin'}
+                if signed:
+                    for arch in ('amd64', 'arm64'):
+                        names |= {f'Metiq-{tag}-windows-{arch}.msix', f'Metiq-windows-{arch}.appinstaller'}
+                for name in names:
+                    (path / name).write_bytes(name.encode())
+                result = metadata.manifest(tag, COMMIT, path, complete=True, signed=signed)
+                self.assertEqual({entry['name'] for entry in result['artifacts']}, names)
+                self.assertFalse(any(entry['os'] == 'darwin' for entry in result['artifacts']))
+                self.assertFalse(result.get('missing_targets'))
+                # A darwin asset left in the directory is rejected, not silently published.
+                stray = path / f'Metiq-{tag}-darwin-arm64.dmg'
+                stray.write_bytes(b'dmg')
+                with self.assertRaisesRegex(ValueError, 'unexpected or empty release asset'):
+                    metadata.manifest(tag, COMMIT, path, complete=True, signed=signed)
+
+    def test_omit_os_accepts_only_darwin(self):
+        with patch.dict('os.environ', {'RELEASE_OMIT_OS': 'linux'}), tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'RELEASE_OMIT_OS'):
+                metadata.manifest(TAG, COMMIT, Path(tmp), complete=True)
+
     def test_archive_bytes_ignore_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
