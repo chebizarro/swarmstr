@@ -24,15 +24,16 @@ The headless lifecycle tests exercise the workspace model, not WinUI rendering o
 
 ### Windows 11 ARM64 VM — 2026-12-27 (`swarmstr-vdwm9`)
 
-Windows 11 Pro build 26300, disposable standard-user RDP session from the Linux VM, unpackaged Release app from `37fb06e0` (unchanged Windows sources at `740fd0b7`). See the [manual QA report](../../docs/reviews/desktop-manual-qa-2026-12-27.md#windows-arm64--swarmstr-vdwm9) for receipts, exits and cleanup. **G5 is not qualified.**
+Windows 11 Pro build 26300, disposable standard-user RDP sessions from the Linux VM. Follow-up runs used an unpackaged Debug app with the development helper opt-in and the corrected workspace event subscription. See the [manual QA report](../../docs/reviews/desktop-manual-qa-2026-12-27.md#windows-follow-up-live-connection-transport-and-manual-gates) for the historical failures and live receipts. **G5 is not fully qualified.**
 
 | Check | Result | Observation |
 |---|---|---|
-| Native routes and UIA labels | PASS for disconnected navigation only | UI Automation selected Overview, Chat, Tasks, Routines, Library, Capabilities, Connections, Settings, Diagnostics and Workspace. The shell exposed **Daemon profile** with help text **Select daemon**, and **No active daemon**. Connected session/history controls and pairing-dialog return focus are unverified. |
-| Narrator | PARTIAL | Started Narrator in the disposable session; route names and profile help text were inspected through UIA. No spoken announcements were captured; the managed UIA probe did not establish `LiveSetting` behavior. |
-| High contrast | PARTIAL | Turned on the OS contrast flag (`126 → 127`) and restored it (`126`). No confirmed foreground capture, so page legibility, focus indicators and overflow remain unqualified. |
-| Narrow keyboard focus | BLOCKED | The window resize was accepted, but Tab/Shift+Tab focus readings belonged to the OS **Lock** control, not Metiq. UIA route selection is not evidence of keyboard traversal. |
-| Trusted interactive WSS | FAIL for this attempt | The exact disposable CA was installed in the test user's root store. After **Pair**, Metiq displayed **Pairing was not confirmed** rather than **Connected**. The run did not distinguish TLS, credential entry and pairing admission; no product root cause is assigned. Multi-profile and minimize/restore/Quit subscription checks were not run. |
+| Native routes and UIA labels | PASS for route selection | UI Automation selected all ten named shell routes on a connected Windows daemon, and exercised Chat session creation and Send. Pairing-dialog return focus was not independently qualified. |
+| Narrator | PARTIAL | Narrator's own Speech Recap recorded the Metiq window and **Add Daemon**, “app bar button, 1 of 2,” and a separate run recorded **More options**, “button.” This proves speech for those controls; route changes, status/live-region speech and the rest of the checklist were not qualified. |
+| High contrast | PASS for the sampled Library view | Enabled Windows contrast (`126 → 127`), captured the foreground Metiq window, and restored the flag (`126`). The selected tab, focused shell button, artifact title and details were legible at 650×680. [Native contrast capture](../../docs/reviews/assets/manual-qa-2026-12-27/win-high-contrast.png). No claim about other pages or themes. |
+| Narrow keyboard focus | PARTIAL | At 650×680, five system Tab/Shift+Tab keystrokes kept focus on-screen and inside Metiq. **More options** and **Refresh library** were named; one visited focus target had no UIA name. This is not a full traversal or pairing-dialog return-focus pass. |
+| Local first run and manual WS | PASS | **Set Up This Computer** completed with a synthetic provider credential and no `device_id` ACL edit. **Connect to a Daemon** saved a separate plain WS profile and selected it. |
+| Trusted interactive WSS | PASS | The disposable user's root store trusted the exact fixture CA, the leaf matched the loopback endpoint, and a separate WSS profile saved and became **Connected**. The proxy observed TLS 1.3 for pairing and reconnect. Minimize/restore/Quit subscription checks were not run. |
 | Signed MSIX / x64 | NOT RUN | MSIX installation belongs to W8.5. No x64 execution in this ARM64 run. |
 
 ## W7.2 Connections (swarmstr-5v4ua.39)

@@ -499,9 +499,9 @@ public sealed partial class DaemonContext
                 SetStatus("loading");
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Concat(TasksContract.Events(connection)).Distinct().ToArray();
-                if (MemoryBrowser.Allows(connection, DesktopContract.Method.Method_memory_list) &&
-                    connection.SupportsEvent("memory.changed"))
-                    events = events.Append("memory.changed").ToArray();
+                const string memoryChanged = "memory.changed";
+                bool subscribeMemory = MemoryBrowser.Allows(connection, DesktopContract.Method.Method_memory_list) &&
+                    connection.SupportsEvent(memoryChanged);
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
                 bool showMcpApps = Capabilities.Availability(connection, DesktopContract.Feature.Feature_mcp_app_read,
                     DesktopContract.Method.Method_mcp_app_view) == ManagementAvailability.Available;
@@ -515,8 +515,17 @@ public sealed partial class DaemonContext
                 events = events.Concat(inboxEvents).Distinct().ToArray();
                 // Like GTK and macOS, do not treat an empty event grant as a
                 // live read-only connection: these projections need invalidations.
-                if (events.Length == 0) throw new GatewayException("unsupported");
-                await connection.SubscribeAsync(events, stop.Token);
+                if (events.Length == 0 && !subscribeMemory) throw new GatewayException("unsupported");
+                if (events.Length != 0) await connection.SubscribeAsync(events, stop.Token);
+                if (subscribeMemory)
+                {
+                    // Capability advertisement does not grant access to private memory.
+                    // Request it separately so its explicit denial cannot discard chat invalidations.
+                    try { await connection.SubscribeAsync([memoryChanged], stop.Token); }
+                    catch (GatewayException error) when (events.Length != 0 && error.IsRpcRejection &&
+                        (error is { Code: "INVALID_REQUEST", RemoteMessage: "memory subscription not allowed" } or
+                            { Code: "UNAVAILABLE", RemoteMessage: "memory subscription unavailable" })) { }
+                }
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);
