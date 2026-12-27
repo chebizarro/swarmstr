@@ -10,7 +10,7 @@ internal sealed class RelayChatSettings
     private readonly TextBox session = new() { Header = "Granted session reference" };
     private readonly TextBox relays = new() { Header = "Approved secure relays (one per line)", AcceptsReturn = true };
     private readonly TextBox input = new() { Header = "Message", AcceptsReturn = true, MaxLength = 4096 };
-    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly InfoBar status = ShellStyle.Status();
     private readonly StackPanel replies = new() { Spacing = 6 };
     private readonly Button send = new() { Content = "Send", IsEnabled = false };
     private readonly Button connect = new() { Content = "Connect" };
@@ -26,18 +26,24 @@ internal sealed class RelayChatSettings
 
     internal RelayChatSettings(SignerVault vault, bool qualification)
     {
-        var content = new StackPanel { Spacing = 8 };
+        var content = new StackPanel { Spacing = ShellStyle.SectionSpacing };
         if (qualification) relays.Header = "Approved relays (WS allowed on local loopback)";
-        foreach (var child in new UIElement[] { daemon, session, relays, connect, disconnect, status, input, send, replies })
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = ShellStyle.SectionSpacing,
+            Children = { connect, disconnect } };
+        actions.SizeChanged += (_, args) => actions.Orientation = args.NewSize.Width >= 220
+            ? Orientation.Horizontal : Orientation.Vertical;
+        ShellStyle.Primary(send);
+        foreach (var child in new UIElement[] { ShellStyle.Heading("Connection"), daemon, session, relays, actions, status,
+                     ShellStyle.Heading("Conversation"), replies, input, send })
             content.Children.Add(child);
-        View = new Expander { Header = "Experimental relay chat", Content = content, HorizontalAlignment = HorizontalAlignment.Stretch };
+        View = ShellStyle.Section("Experimental relay chat", content, "Use a saved signer to chat over approved relays");
         connect.Click += async (_, _) => {
             if (disposed || opening is not null || chat is not null) return;
             var epoch = ++generation;
             string peer = daemon.Text.Trim(), grant = session.Text.Trim(), endpoints = relays.Text;
             connect.IsEnabled = false;
             disconnect.IsEnabled = true;
-            status.Text = "Connecting…";
+            ShellStyle.Show(status, "Connecting…");
             using var attempt = new CancellationTokenSource();
             opening = attempt;
             Facade.Signer? signer = null;
@@ -58,7 +64,7 @@ internal sealed class RelayChatSettings
                 System.Security.Cryptography.CryptographicException or ArgumentException or FormatException or InvalidOperationException or
                 DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or NotSupportedException)
             {
-                if (!disposed && epoch == generation) status.Text = "Could not open relay chat. Check the saved signer and relay settings.";
+                if (!disposed && epoch == generation) ShellStyle.Show(status, "Could not open relay chat. Check the saved signer and relay settings.", InfoBarSeverity.Error);
             }
             finally
             {
@@ -79,7 +85,7 @@ internal sealed class RelayChatSettings
             }
             catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or System.Text.Json.JsonException)
             {
-                if (chat == active) status.Text = "Message not sent.";
+                if (chat == active) ShellStyle.Show(status, "Message not sent.", InfoBarSeverity.Error);
             }
             finally { if (chat == active) send.IsEnabled = ready; }
         };
@@ -90,15 +96,16 @@ internal sealed class RelayChatSettings
     {
         switch (change.Kind)
         {
-            case "ready": ready = send.IsEnabled = true; status.Text = "Connected — receiving history"; break;
-            case "live": status.Text = "Connected — live"; break;
-            case "closed": ready = send.IsEnabled = false; status.Text = "The relay closed the subscription."; break;
-            case "disconnected": ready = send.IsEnabled = false; status.Text = "Disconnected — incomplete replies are unconfirmed."; break;
-            case "stopped": ready = send.IsEnabled = false; status.Text = "Relay chat stopped."; break;
+            case "ready": ready = send.IsEnabled = true; ShellStyle.Show(status, "Connected — receiving history"); break;
+            case "live": ShellStyle.Show(status, "Connected — live", InfoBarSeverity.Success); break;
+            case "closed": ready = send.IsEnabled = false; ShellStyle.Show(status, "The relay closed the subscription.", InfoBarSeverity.Warning); break;
+            case "disconnected": ready = send.IsEnabled = false; ShellStyle.Show(status, "Disconnected — incomplete replies are unconfirmed.", InfoBarSeverity.Warning); break;
+            case "stopped": ready = send.IsEnabled = false; ShellStyle.Show(status, "Relay chat stopped."); break;
             case "unavailable": ready = send.IsEnabled = false; break;
             case "publication":
                 if (change.Message is not { } message || !snapshots.ContainsKey(message))
-                    status.Text = change.Accepted == true ? "Relay accepted the message. Waiting for a verified reply." : "Relay delivery not confirmed.";
+                    ShellStyle.Show(status, change.Accepted == true ? "Relay accepted the message. Waiting for a verified reply." : "Relay delivery not confirmed.",
+                        change.Accepted == true ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
                 break;
             case "run" when change.Run is { } run:
                 if (!snapshots.TryGetValue(run.Message, out var line))
@@ -107,7 +114,7 @@ internal sealed class RelayChatSettings
                     replies.Children.Add(line);
                 }
                 line.Text = run.Text.Length == 0 ? run.State : run.Text;
-                status.Text = run.Terminal ? $"Verified reply: {run.State}." : "Receiving a verified reply…";
+                ShellStyle.Show(status, run.Terminal ? $"Verified reply: {run.State}." : "Receiving a verified reply…");
                 break;
         }
     }
@@ -128,7 +135,7 @@ internal sealed class RelayChatSettings
     private async Task CloseAsync(RelayChat active)
     {
         try { await active.DisposeAsync(); }
-        finally { if (!disposed) { connect.IsEnabled = true; status.Text = "Disconnected."; } }
+        finally { if (!disposed) { connect.IsEnabled = true; ShellStyle.Show(status, "Disconnected."); } }
     }
 
     internal void Dispose()

@@ -38,7 +38,7 @@ internal sealed class TasksPage : IDisposable
         tab.SelectedIndex = 0;
         Content.Children.Add(tab);
         Content.Children.Add(status);
-        var search = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var search = new StackPanel { Spacing = ShellStyle.SectionSpacing };
         search.Children.Add(lookup);
         var open = Button("Open", () => {
             if (tab.SelectedIndex == 1) plan = lookup.Text.Trim();
@@ -48,6 +48,7 @@ internal sealed class TasksPage : IDisposable
             rows.Children.Clear();
             Invalidate();
         });
+        ShellStyle.Primary(open);
         search.Children.Add(open);
         Content.Children.Add(search);
         Content.Children.Add(Button("Refresh", Invalidate));

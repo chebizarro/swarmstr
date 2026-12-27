@@ -120,10 +120,11 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
             {
                 if (tree.Text("id") is not { Length: > 0 } id) continue;
                 string title = $"{tree.Text("name") ?? id} · {tree.Text("branch")} · Base: {tree.Text("baseRef")}";
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var row = new StackPanel { Spacing = 8 };
                 if (WorkspaceReview.Allows(connection, ReviewRead.Status))
                 {
-                    var button = new Button { Content = title };
+                    var button = new Button { Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap } };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
                     button.Click += async (_, _) => await SelectAsync(id);
                     row.Children.Add(button);
                 }

@@ -181,17 +181,19 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
 
     private void Render()
     {
-        var page = new StackPanel { Spacing = 12, MinWidth = 320 };
+        var page = new StackPanel { Spacing = ShellStyle.SectionSpacing };
         dialog.CloseButtonText = phase == "ready" ? "Close" : busy ? "Cancel" : "Later";
         frame.Content = new ScrollViewer { Content = page, MaxHeight = 520 };
         void Text(string value) => page.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        void Button(string label, Func<Task> action, bool enabled = true)
+        void Button(string label, Func<Task> action, bool enabled = true, bool primary = true)
         {
-            var button = new Button { Content = label, IsEnabled = enabled };
+            var button = new Button { Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, IsEnabled = enabled };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+            if (primary) ShellStyle.Primary(button);
             button.Click += async (_, _) => await (operation = RunAsync(action));
             page.Children.Add(button);
         }
-        void Manual(string label) => Button(label, () => { manual = true; dialog.Hide(); return Task.CompletedTask; });
+        void Manual(string label) => Button(label, () => { manual = true; dialog.Hide(); return Task.CompletedTask; }, primary: phase == "existing");
         if (recovery is not null) Text("Back up this private key now. It will not be shown again.\n" + recovery);
         var heading = phase switch
         {
@@ -205,9 +207,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
             "ready" => "Setup Complete",
             _ => "Welcome"
         };
-        var title = new TextBlock { Text = heading, FontSize = 20, TextWrapping = TextWrapping.Wrap };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
-        page.Children.Add(title);
+        page.Children.Add(ShellStyle.Heading(heading, page: true));
         if (notice is not null)
             page.Children.Add(new InfoBar { IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Error, Message = notice });
         if (busy)
@@ -252,7 +252,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
             case "verifying":
                 Text("This check sends a small synthetic completion to the configured provider and may incur charges. It includes no user prompts or history.");
                 Button("Run Live Check", async () => Apply(await AskAsync("verify", new { consent = true })));
-                Button("Edit Configuration", () => { phase = "configuration"; return Task.CompletedTask; }); break;
+                Button("Edit Configuration", () => { phase = "configuration"; return Task.CompletedTask; }, primary: false); break;
             case "activating":
                 Text("The current configuration passed verification. Activation commits it to the daemon.");
                 Button("Activate Daemon", async () => Apply(await AskAsync("activate"))); break;

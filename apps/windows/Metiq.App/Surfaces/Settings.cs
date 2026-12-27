@@ -12,7 +12,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
     private readonly long generation = owner?.Generation ?? 0;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SettingsDraft draft = new();
-    private readonly TextBlock status = Text("");
+    private readonly InfoBar status = ShellStyle.Status();
     private readonly StackPanel fields = new() { Spacing = 8 };
     private readonly StackPanel merge = new() { Spacing = 8 };
     private readonly StackPanel secrets = new() { Spacing = 8 };
@@ -30,7 +30,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
     private bool busy, disposed;
     private ContentDialog? dialog;
     private readonly StackPanel panel = new() { Spacing = 12 };
-    internal ScrollViewer Content => new() { Content = panel, MaxHeight = 620 };
+    internal FrameworkElement Content => panel;
     private bool Offline => connection is null && owner?.Storage?.Enabled == true;
     private bool Current => !disposed && Matches(owner) && (connection != null || Offline);
     private bool CanEdit => Offline || Allows(SettingsOperation.Patch);
@@ -50,17 +50,29 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
 
     internal void Start()
     {
-        panel.Children.Add(signer.View);
         panel.Children.Add(status);
+        var daemon = new StackPanel { Spacing = ShellStyle.SectionSpacing };
+        panel.Children.Add(ShellStyle.Section("Daemon configuration", daemon, "Providers, models and runtime settings"));
+        panel.Children.Add(signer.View);
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        panel.Children.Add(signer.RelayChatView);
+#endif
         if (!Offline && !Allows(SettingsOperation.Read))
         {
-            status.Text = connection == null ? "Connect to a daemon to edit settings." :
+            var message = connection == null ? "Connect to a daemon to edit settings." :
                 SettingsContract.Availability(connection, SettingsOperation.Read) == ManagementAvailability.Denied ?
                 "Permission denied." : "Settings unavailable on this daemon.";
+            var notice = ShellStyle.Status();
+            daemon.Children.Add(notice);
+            ShellStyle.Show(notice, message, InfoBarSeverity.Warning);
             return;
         }
-        panel.Children.Add(Button("Refresh", () => Run(LoadAsync)));
-        foreach (var element in new UIElement[] { fields, merge, save, secrets, restart }) panel.Children.Add(element);
+        if (Allows(SettingsOperation.List))
+            panel.Children.Insert(2, ShellStyle.Section("Stored credentials", secrets, "Store or associate credentials on this daemon"));
+        daemon.Children.Add(Button("Refresh settings", () => Run(LoadAsync)));
+        foreach (var element in new UIElement[] { fields, merge, save }) daemon.Children.Add(element);
+        panel.Children.Insert(1, restart);
+        ShellStyle.Primary(save);
         save.Visibility = CanEdit ? Visibility.Visible : Visibility.Collapsed;
         if (owner?.Storage?.Enabled == true) save.Content = "Save Pending Settings";
         save.Click += (_, _) => Run(SaveAsync);
@@ -78,7 +90,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
     {
         if (busy || !Current) return;
         busy = true;
-        status.Text = "Working…";
+        ShellStyle.Show(status, "Working…");
         Buttons();
         try
         {
@@ -87,7 +99,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         }
         catch (Exception error) when (error is GatewayException or InvalidOperationException or JsonException or OperationCanceledException or IOException or KeyNotFoundException or FormatException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
         {
-            if (Current) status.Text = ErrorText(error);
+            if (Current) ShellStyle.Show(status, ErrorText(error), InfoBarSeverity.Error);
         }
         finally { busy = false; if (Current) Buttons(); }
     }
@@ -114,7 +126,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         if (!Current) return;
         if (rawSchema.ValueKind == JsonValueKind.Undefined || rawValues.ValueKind == JsonValueKind.Undefined)
         {
-            status.Text = "Connect to a daemon to load settings for offline editing.";
+            ShellStyle.Show(status, "Connect to a daemon to load settings for offline editing.", InfoBarSeverity.Warning);
             return;
         }
         schema = SettingsSnapshot.Schema(rawSchema);
@@ -141,10 +153,11 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         if (Allows(SettingsOperation.List))
         {
             try { await LoadSecretsAsync(); }
-            catch (GatewayException error) { if (Current) { credentialsLoaded = false; status.Text = ErrorText(error); } return; }
+            catch (GatewayException error) { if (Current) { credentialsLoaded = false; ShellStyle.Show(status, ErrorText(error), InfoBarSeverity.Error); } return; }
         }
-        status.Text = removed.Length > 0 ? "Some fields are no longer editable. Those changes were removed." :
-            schema.Length == 0 ? "No settings available." : Offline ? "Saved Settings / Offline. Edits are held for review." : "";
+        ShellStyle.Show(status, removed.Length > 0 ? "Some fields are no longer editable. Those changes were removed." :
+            schema.Length == 0 ? "No settings available." : Offline ? "Saved Settings / Offline. Edits are held for review." : "",
+            removed.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
     }
 
     private static string Display(JsonElement value) => value.ValueKind switch
@@ -159,7 +172,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         malformed.Clear();
         foreach (var group in schema.GroupBy(f => f.Group))
         {
-            fields.Children.Add(new TextBlock { Text = group.Key, FontSize = 20 });
+            fields.Children.Add(ShellStyle.Heading(group.Key));
             foreach (var f in group)
             {
                 var value = draft.Value(f.Path);
@@ -260,7 +273,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
             draft.Changes.Clear();
             owner.PendingEditsChanged();
             await LoadAsync();
-            status.Text = "Settings saved for review. Nothing was submitted.";
+            ShellStyle.Show(status, "Settings saved for review. Nothing was submitted.", InfoBarSeverity.Success);
             return;
         }
         try
@@ -273,12 +286,12 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
             draft.Stale = true;
             RenderFields();
             await LoadAsync();
-            status.Text = SettingsContract.ConfigConflict(error) ? "Settings changed on the daemon. Review the draft." : "Save not confirmed. " + ErrorText(error);
+            ShellStyle.Show(status, SettingsContract.ConfigConflict(error) ? "Settings changed on the daemon. Review the draft." : "Save not confirmed. " + ErrorText(error), InfoBarSeverity.Warning);
             return;
         }
         draft.Changes.Clear();
         await LoadAsync();
-        status.Text = "Settings saved.";
+        ShellStyle.Show(status, "Settings saved.", InfoBarSeverity.Success);
     }
 
     private async Task LoadSecretsAsync()
@@ -296,7 +309,6 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         }
         credentialsLoaded = true;
         secrets.Children.Clear();
-        secrets.Children.Add(Text("Stored credentials"));
         var picker = new ComboBox { Header = "Stored credential", ItemsSource = stored.Keys.Order().ToArray(), PlaceholderText = "Select…" };
         picker.SelectionChanged += (_, _) => { if (picker.SelectedItem is string selected) name.Text = selected; };
         foreach (var item in new UIElement[] { picker, name, password }) secrets.Children.Add(item);
@@ -304,11 +316,11 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         {
             var selected = name.Text.Trim();
             if (!credentialsLoaded || otherNames.Contains(selected) || selected.Length == 0 || password.Password.Length == 0)
-            { status.Text = "Enter a new credential name or select an existing credential."; return; }
+            { ShellStyle.Show(status, "Enter a new credential name or select an existing credential.", InfoBarSeverity.Warning); return; }
             var value = password.Password; password.Password = "";
             await Call(SettingsOperation.Set, new { name = selected, kind = "secret", value, allowedHosts = stored.GetValueOrDefault(selected) ?? [] });
             await LoadSecretsAsync();
-            status.Text = "Stored. Associate with the provider separately if needed.";
+            ShellStyle.Show(status, "Stored. Associate with the provider separately if needed.", InfoBarSeverity.Success);
         })));
         secrets.Children.Add(Button("Clear credential…", () => Run(async () =>
         {
@@ -316,22 +328,22 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
             if (!credentialsLoaded || !stored.ContainsKey(selected) || !await Confirm("Clear stored credential?", "Any provider using this name may stop working.", "Clear")) return;
             await Call(SettingsOperation.Clear, new { name = selected });
             await LoadSecretsAsync();
-            status.Text = "Credential cleared.";
+            ShellStyle.Show(status, "Credential cleared.", InfoBarSeverity.Success);
         })));
         if (schema.Any(f => f.Path == "providers.openai.api_key" && f.Sensitive))
             secrets.Children.Add(Button("Associate with OpenAI", () => Run(async () =>
             {
                 if (draft.Base is not { } basis || draft.Stale || draft.Changes.Count > 0 || revision != owner!.ConfigRevision || !credentialsLoaded || !stored.ContainsKey(name.Text))
-                { status.Text = "Select a stored credential and save or review the current draft first."; return; }
+                { ShellStyle.Show(status, "Select a stored credential and save or review the current draft first.", InfoBarSeverity.Warning); return; }
                 try { Accept(await Call(SettingsOperation.Associate, new { baseHash = basis.Hash, kind = "provider", target = "openai", secretName = name.Text, restart = "defer" })); }
                 catch (GatewayException error)
                 {
                     await LoadAsync();
-                    status.Text = "Association not confirmed. The stored credential can be cleared separately. " + ErrorText(error);
+                    ShellStyle.Show(status, "Association not confirmed. The stored credential can be cleared separately. " + ErrorText(error), InfoBarSeverity.Error);
                     return;
                 }
                 await LoadAsync();
-                status.Text = "Credential associated.";
+                ShellStyle.Show(status, "Credential associated.", InfoBarSeverity.Success);
             })));
     }
 
@@ -347,7 +359,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
     {
         var scheduled = await owner!.RestartAsync(connection!, (runs, sessions) => Confirm("Restart daemon?",
             $"In-flight runs: {runs}. Active sessions: {sessions}. The outbox is paused.", "Restart"), lifetime.Token);
-        if (Current) status.Text = scheduled ? "Restart requested." : "";
+        if (Current) ShellStyle.Show(status, scheduled ? "Restart requested." : "");
     }
     public void Dispose()
     {

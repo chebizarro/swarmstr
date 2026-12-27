@@ -33,7 +33,11 @@ public partial class DesktopApp : Application
     internal DesktopRegistry Desktop => desktop!;
     internal bool WebEngineAvailable { get; private set; }
 
-    public DesktopApp() => InitializeComponent();
+    public DesktopApp()
+    {
+        InitializeComponent();
+        FocusVisualKind = Microsoft.UI.Xaml.FocusVisualKind.HighVisibility;
+    }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -225,11 +229,23 @@ internal sealed partial class Shell
     private readonly DesktopApp app;
     private readonly WorkspaceState workspace = new();
     private readonly CancellationTokenSource lifetime = new();
-    private readonly NavigationView navigation = new() { IsSettingsVisible = false, PaneTitle = "Workspace" };
+    private const int MinimumWidth = 440;
+    private readonly NavigationView navigation = new() {
+        IsSettingsVisible = false, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+        PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 184, CompactPaneLength = 48,
+        // Skip the minimal mode: keep labeled tooltips available on the compact rail.
+        CompactModeThresholdWidth = 1, ExpandedModeThresholdWidth = 680
+    };
+    private readonly ScrollViewer pageScroll = new();
+    private Route? displayedRoute;
+    private readonly Grid workspaceBody = new();
+    private readonly Expander wakeSection;
+    private readonly Expander storageSection;
     private readonly ComboBox picker = new() { Header = "Daemon profile", DisplayMemberPath = nameof(NativeProfile.Endpoint), MaxWidth = 340 };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly InfoBar shellNotice = ShellStyle.Status();
     private readonly PendingEditsView pendingEdits = new();
-    private readonly TextBlock heading = new() { FontSize = 22 };
+    private readonly TextBlock heading = ShellStyle.Heading("", page: true);
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly ContentControl libraryManagement = new()
         { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, Visibility = Visibility.Collapsed };
@@ -242,7 +258,7 @@ internal sealed partial class Shell
     private CapabilitiesPage? capabilitiesPage;
     private SettingsPage? settingsPage;
     private TenancyPage? tenancyPage;
-    private readonly ContentControl tenancyHost = new();
+    private readonly ContentControl tenancyHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
@@ -276,7 +292,7 @@ internal sealed partial class Shell
     private readonly Button steer = new() { Content = "Steer run", Visibility = Visibility.Collapsed };
     private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch offline = new() { Header = "Allow Offline Storage" };
-    private readonly StackPanel storageSettings = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly StackPanel storageSettings = new() { Spacing = ShellStyle.SectionSpacing };
     private bool sending;
 
     private bool stopping, updating;
@@ -293,7 +309,7 @@ internal sealed partial class Shell
         this.app = app;
         connections = new ConnectionsSurface(lifetime.Token);
         var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
-        Command("Add Daemon…", () => pairing is { IsCompleted: false } ? pairing : pairing = OnboardAsync());
+        Command("Add Daemon…", () => pairing is { IsCompleted: false } ? pairing : pairing = OnboardAsync(), primary: true);
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
         Command("Disconnect", DisconnectAsync);
         Command("Refresh outbox", () => workspace.Context?.RefreshOutboxAsync() ?? Task.CompletedTask);
@@ -315,9 +331,10 @@ internal sealed partial class Shell
             };
             toolbar.SecondaryCommands.Add(login);
         }
-        void Command(string label, Func<Task> execute)
+        void Command(string label, Func<Task> execute, bool primary = false)
         {
             var button = new AppBarButton { Label = label };
+            if (primary) button.Icon = new SymbolIcon(Symbol.Add);
             button.Click += async (_, _) =>
             {
                 if (stopping) return;
@@ -328,7 +345,7 @@ internal sealed partial class Shell
                     Render();
                 }
             };
-            toolbar.PrimaryCommands.Add(button);
+            (primary ? toolbar.PrimaryCommands : toolbar.SecondaryCommands).Add(button);
         }
 
         AutomationProperties.SetName(picker, "Daemon profile");
@@ -359,6 +376,7 @@ internal sealed partial class Shell
         latest.Click += (_, _) => { followLatest = true; JumpToLatest(); };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         composer.Children.Add(draft);
+        ShellStyle.Primary(send);
         composer.Children.Add(send);
         composer.Children.Add(steer);
         composer.Children.Add(attach);
@@ -478,7 +496,9 @@ internal sealed partial class Shell
             }
             finally { sending = false; Render(); }
         };
-        var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
+        var panel = new StackPanel { Padding = new Thickness(ShellStyle.PagePadding), Spacing = ShellStyle.SectionSpacing };
+        wakeSection = ShellStyle.Section("Wake word", wakePreferences, "Microphone and listening preferences");
+        storageSection = ShellStyle.Section("Offline storage", storageSettings, "Encrypted snapshots and pending edits");
         older.Click += async (_, _) =>
         {
             followLatest = false;
@@ -492,20 +512,36 @@ internal sealed partial class Shell
         changesTab.Content = changesPanel;
         chatTabs.Items.Add(conversationTab);
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
-        foreach (var control in new UIElement[] { toolbar, picker, status, wakeIndicator, pendingEdits.Content, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, wakePreferences, storageSettings })
+        foreach (var control in new UIElement[] { heading, picker, status, shellNotice, wakeIndicator, pendingEdits.Content, detail,
+                     management, tenancyHost, inboxHost, sessions, chatTabs, connections.View, wakeSection, storageSection })
             panel.Children.Add(control);
-        var workspaceBody = new Grid();
         workspaceBody.RowDefinitions.Add(workspaceHeader);
         workspaceBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        workspaceBody.Children.Add(new ScrollViewer { Content = panel });
+        pageScroll.Content = panel;
+        workspaceBody.Children.Add(pageScroll);
         Grid.SetRow(libraryManagement, 1);
-        libraryManagement.Margin = new Thickness(20, 0, 20, 16);
+        libraryManagement.Margin = new Thickness(ShellStyle.PagePadding, 0, ShellStyle.PagePadding, ShellStyle.SectionSpacing);
         workspaceBody.Children.Add(libraryManagement);
-        navigation.Content = workspaceBody;
+        var body = new Grid();
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        body.Children.Add(toolbar);
+        Grid.SetRow(workspaceBody, 1);
+        body.Children.Add(workspaceBody);
+        navigation.Content = body;
         foreach (var id in WorkspaceState.RouteIds)
         {
             var route = Enum.Parse<Route>(id, ignoreCase: true);
-            navigation.MenuItems.Add(new NavigationViewItem { Content = route.ToString(), Tag = route });
+            var label = route.ToString();
+            var item = new NavigationViewItem { Content = label, Tag = route, Icon = new SymbolIcon(route switch {
+                Route.Overview => Symbol.Home, Route.Chat => Symbol.Message, Route.Tasks => Symbol.List,
+                Route.Routines => Symbol.Clock, Route.Library => Symbol.Folder, Route.Capabilities => Symbol.AllApps,
+                Route.Connections => Symbol.Link, Route.Settings => Symbol.Setting, Route.Diagnostics => Symbol.Repair,
+                Route.Workspace => Symbol.OpenFile, _ => Symbol.Page
+            }) };
+            AutomationProperties.SetName(item, label);
+            ToolTipService.SetToolTip(item, label);
+            navigation.MenuItems.Add(item);
         }
         navigation.SelectionChanged += (_, e) =>
         {
@@ -530,6 +566,18 @@ internal sealed partial class Shell
         picker.SelectionChanged += (_, _) =>
         {
             if (!updating && picker.SelectedItem is NativeProfile profile) Select(profile);
+        };
+        void UpdateMinimumWidth(XamlRoot root)
+        {
+            var minimum = (int)Math.Ceiling(MinimumWidth * root.RasterizationScale);
+            if (Window.AppWindow.Presenter is OverlappedPresenter presenter && presenter.PreferredMinimumWidth != minimum)
+                presenter.PreferredMinimumWidth = minimum;
+        }
+        navigation.Loaded += (_, _) =>
+        {
+            var root = navigation.XamlRoot;
+            UpdateMinimumWidth(root);
+            root.Changed += (sender, _) => UpdateMinimumWidth(sender);
         };
         Window.Content = navigation;
         Window.AppWindow.Closing += (_, args) =>
@@ -668,7 +716,7 @@ internal sealed partial class Shell
             var connectionType = new ComboBox { Header = "Transport", ItemsSource = new[] { "Local loopback", "Remote (TLS)" }, SelectedIndex = 0 };
             var endpoint = new TextBox { Header = "Gateway address", Text = initialEndpoint, PlaceholderText = "ws://127.0.0.1:18789/ws" };
             var code = new PasswordBox { Header = "Single-use setup code" };
-            var fields = new StackPanel { Spacing = 12 };
+            var fields = new StackPanel { Spacing = ShellStyle.SectionSpacing };
             fields.Children.Add(connectionType);
             fields.Children.Add(new TextBlock { Text = NativeProfile.FipsUnavailable, TextWrapping = TextWrapping.Wrap });
             fields.Children.Add(endpoint);
@@ -726,9 +774,17 @@ internal sealed partial class Shell
             }
         }
         pendingEdits.Update(context);
-        status.Text = presentationError ?? context?.Status ?? "No active daemon. Select a profile or pair a daemon.";
+        var ready = context?.Status == "ready";
+        status.Text = ready ? "Connected" : "";
+        status.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        ShellStyle.Show(shellNotice, presentationError ?? (ready ? "" : context?.Status ?? "No active daemon. Select a profile or pair a daemon."));
         var route = workspace.Destination.Section;
-        heading.Text = route.ToString();
+        if (route != displayedRoute)
+        {
+            displayedRoute = route;
+            heading.Text = route.ToString();
+            pageScroll.ChangeView(null, 0, null, disableAnimation: true);
+        }
         detail.Text = route switch
         {
             Route.Overview => context?.Approvals is { ValueKind: JsonValueKind.Array } approvals
@@ -771,7 +827,9 @@ internal sealed partial class Shell
                     Render();
                     _ = ReloadCreatedSession(context);
                 });
-                tenancyHost.Content = tenancyPage.Content;
+                tenancyHost.Content = route == Route.Settings
+                    ? ShellStyle.Section("Daemon account", tenancyPage.Content, "Identity, access and roles")
+                    : tenancyPage.Content;
                 _ = tenancyPage.Refresh();
             }
         }
@@ -821,14 +879,18 @@ internal sealed partial class Shell
             else managementPage.Update();
         }
         else ClearManagement();
+        management.Visibility = management.Content is null ? Visibility.Collapsed : Visibility.Visible;
+        tenancyHost.Visibility = tenancyHost.Content is null ? Visibility.Collapsed : Visibility.Visible;
+        inboxHost.Visibility = inboxHost.Content is null ? Visibility.Collapsed : Visibility.Visible;
         var library = route == Route.Library;
         libraryManagement.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
         workspaceHeader.Height = library ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        ((Grid)navigation.Content).RowDefinitions[1].Height = library ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        workspaceBody.RowDefinitions[1].Height = library ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         var showChat = route == Route.Chat && context is not null && (context.Connection is not null || context.SessionsSaved);
         chatTabs.Visibility = route == Route.Chat ? Visibility.Visible : Visibility.Collapsed;
         BindSessionChanges(route == Route.Chat && context?.Status == "ready" ? context.Connection : null);
         if (route == Route.Chat && (context?.SessionsSaved == true || workspace.HistorySaved)) detail.Text = "Saved / Offline";
+        detail.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         older.Visibility = showChat && workspace.HasOlder ? Visibility.Visible : Visibility.Collapsed;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
@@ -845,9 +907,9 @@ internal sealed partial class Shell
         attach.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
         steer.Visibility = workspace.SteeringRun is not null ? Visibility.Visible : Visibility.Collapsed;
         steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
-        wakePreferences.Visibility = route == Route.Settings ? Visibility.Visible : Visibility.Collapsed;
+        wakeSection.Visibility = route == Route.Settings ? Visibility.Visible : Visibility.Collapsed;
         RenderWake();
-        storageSettings.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
+        storageSection.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
         offline.IsOn = context?.Storage?.Enabled ?? false;
         sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
             ? rows.EnumerateArray().Select(row => row.Text("key")).OfType<string>().Distinct().ToArray() : Array.Empty<string>();
