@@ -7,7 +7,7 @@ using static Metiq.App.Gateway.DesktopContract.Method;
 
 namespace Metiq.App;
 
-internal sealed class MemoryPage(IOperatorConnection? connection, CancellationToken lifetime, Func<bool> current)
+internal sealed partial class MemoryPage(IOperatorConnection? connection, CancellationToken lifetime, Func<bool> current)
 {
     private readonly TextBlock notice = Text("");
     private readonly TextBlock status = Text("");
@@ -88,6 +88,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
                 await Run(token => ReadHistory("lineage", id, page, token));
         };
         Content.Children.Add(moreVersions);
+        AddGraph();
         if (Allows(Method_memory_put))
         {
             Content.Children.Add(Action("Add memory", () => { ClearDetail(); Edit(null, ""); return Task.CompletedTask; }));
@@ -115,6 +116,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
     {
         viewing?.Cancel(); viewing?.Dispose(); viewing = null;
         confirmation?.Hide();
+        graphQuery = null; graphPending = false; graphRevision++; ClearGraph();
         recent = true; refreshPending = false; revision++;
         ClearResults(); sessions.ItemsSource = null; notice.Text = ""; status.Text = "";
         foreach (var input in Content.Children.OfType<TextBox>()) input.Text = "";
@@ -158,7 +160,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         var token = viewing.Token;
         busy = true; notice.Text = ""; Content.IsHitTestVisible = false;
         foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = false;
-        foreach (var panel in new[] { results, detail, editor, history })
+        foreach (var panel in new[] { results, detail, editor, history, graphRows, graphEvidence })
             foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = false;
         try { await action(token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -167,14 +169,16 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         {
             busy = false; Content.IsHitTestVisible = true;
             foreach (var child in Content.Children.OfType<Control>()) child.IsEnabled = true;
-            foreach (var panel in new[] { results, detail, editor, history })
+            foreach (var panel in new[] { results, detail, editor, history, graphRows, graphEvidence })
                 foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = true;
             RefreshRecent();
+            RefreshGraph();
         }
     }
 
     internal void Invalidate()
     {
+        InvalidateGraph();
         if (viewing is null || !recent || !Allows(Method_memory_list)) return;
         revision++;
         cursor = null;

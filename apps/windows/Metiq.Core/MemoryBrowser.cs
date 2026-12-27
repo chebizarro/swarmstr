@@ -13,7 +13,8 @@ internal static class MemoryBrowser
         "summary", "artifact_ref", "feedback", "reference"];
 
     internal static bool Allows(IOperatorConnection? peer, string method) =>
-        (Controls.Contains(method) || method is Method_memory_get or Method_memory_graph_get or Method_sessions_list) &&
+        (Controls.Contains(method) || method is Method_memory_get or Method_memory_graph_get or Method_memory_graph_link_evidence
+            or Method_memory_link_put or Method_memory_link_remove or Method_sessions_list) &&
         peer?.ManagementGrant is { Role: "operator" } grant && grant.Methods.Contains(method) && peer.Allows(method);
 
     internal static async Task<JsonElement> Call(IOperatorConnection? peer, string method, object parameters, CancellationToken token)

@@ -4,7 +4,8 @@ import MetiqKit
 enum MemoryData {
     static let controls: [DesktopContract.Method] = [.method_memory_list, .method_memory_search, .method_memory_status,
         .method_memory_put, .method_memory_record_forget, .method_memory_intents_arm, .method_memory_intents_cancel]
-    static let methods = controls + [.method_memory_get, .method_memory_graph_get, .method_sessions_list]
+    static let methods = controls + [.method_memory_get, .method_memory_graph_get, .method_memory_graph_link_evidence,
+        .method_memory_link_put, .method_memory_link_remove, .method_sessions_list]
     static let scopes = ["agent", "user", "project", "local", "session", "team"]
     static let types = ["fact", "preference", "decision", "constraint", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]
 
@@ -125,6 +126,9 @@ struct MemoryBrowser: View {
                 }
             }
             browser
+            if allows(.method_memory_graph_get) {
+                MemoryGraphSection(context: context, fence: fence, open: open)
+            }
             if allows(.method_memory_put) { editor }
             if allows(.method_sessions_list) && (allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel)) { sessionActions }
             if !notice.isEmpty { Text(verbatim: notice) }

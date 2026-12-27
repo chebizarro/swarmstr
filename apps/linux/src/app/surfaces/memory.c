@@ -14,7 +14,12 @@ typedef struct {
     AppController *controller;
     AppFence fence;
     guint epoch;
-    gboolean busy, recent, pending, truncated;
+    gboolean busy, recent, pending, truncated, graph_pending, graph_truncated;
+    GtkWidget *graph_box, *graph_scope, *graph_type, *graph_tag, *graph_rows, *graph_evidence;
+    GtkWidget *evidence_rows, *evidence_more, *link_source, *link_target, *link_type;
+    json_t *graph_query, *graph_nodes, *graph_edges, *evidence_edge;
+    GHashTable *graph_index, *edge_ids;
+    char *graph_cursor, *evidence_cursor;
     guint revision;
     GHashTable *seen, *versions;
     char *lineage, *history_cursor;
@@ -298,6 +303,8 @@ static void set_pin(GtkWidget *w, const char *id, const char *text, gboolean pin
         json_pack("{s:s,s:s,s:b}", "id", id, "text", text, "pinned", !pinned), (GDestroyNotify)json_decref);
 }
 
+#include "memory-graph.inc"
+
 static void display_records(Page *p, const json_t *payload, gboolean search)
 {
     json_t *rows = json_object_get(payload, search ? "results" : "records");
@@ -368,8 +375,14 @@ static void refresh_recent(Page *p)
 void memory_page_invalidate(GtkWidget *root)
 {
     Page *p = g_object_get_data(G_OBJECT(root), "memory-page");
-    if (!p->recent || !allows(p->controller, METHOD(memory_list))) return;
+    if (!p->controller) return;
     p->revision++;
+    if (p->graph_query) {
+        reset_graph(p);
+        p->graph_pending = TRUE;
+        graph_refresh(p);
+    }
+    if (!p->recent || !allows(p->controller, METHOD(memory_list))) return;
     p->pending = TRUE;
     g_clear_pointer(&p->cursor, g_free);
     gtk_widget_set_visible(p->next, FALSE);
@@ -500,6 +513,13 @@ static void handle_reply(SurfaceStatus status, const json_t *payload, gpointer d
     if (!p || p->epoch != r->epoch) return;
     p->busy = FALSE;
     gtk_widget_set_sensitive(p->root, TRUE);
+    if ((!strcmp(r->method, METHOD(memory_graph_get)) && p->graph_query && r->target &&
+         json_object_get(r->target, "limit") && !json_is_true(json_object_get(r->target, "history"))) ||
+        !strcmp(r->method, METHOD(memory_graph_link_evidence)) ||
+        !strcmp(r->method, METHOD(memory_link_put)) || !strcmp(r->method, METHOD(memory_link_remove))) {
+        graph_reply(p, r, status, payload);
+        return;
+    }
     if (status == SURFACE_CURSOR_STALE && !strcmp(r->method, METHOD(memory_list)) && json_object_get(r->target, "cursor")) {
         p->pending = TRUE;
         return;
@@ -614,7 +634,7 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
     g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
     handle_reply(status, payload, data);
     Page *p = root ? g_object_get_data(G_OBJECT(root), "memory-page") : NULL;
-    if (p) refresh_recent(p);
+    if (p) { refresh_recent(p); graph_refresh(p); }
 }
 
 static void page_free(gpointer data)
@@ -628,6 +648,9 @@ static void page_free(gpointer data)
     g_free(p->cursor);
     g_free(p->expected);
     g_free(p->lineage); g_free(p->history_cursor);
+    g_free(p->graph_cursor); g_free(p->evidence_cursor);
+    json_decref(p->graph_query); json_decref(p->graph_nodes); json_decref(p->graph_edges); json_decref(p->evidence_edge);
+    g_hash_table_unref(p->graph_index); g_hash_table_unref(p->edge_ids);
     g_hash_table_unref(p->seen); g_hash_table_unref(p->versions);
     g_free(p);
 }
@@ -635,6 +658,9 @@ static void page_free(gpointer data)
 GtkWidget *memory_page(void)
 {
     Page *p = g_new0(Page, 1);
+    p->graph_nodes = json_array(); p->graph_edges = json_array();
+    p->graph_index = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    p->edge_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->versions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -662,6 +688,7 @@ GtkWidget *memory_page(void)
     p->detail = box(p->root);
     p->history = box(p->root);
     p->more_versions = button(p->root, "More _Versions", G_CALLBACK(more_versions), p);
+    graph_widgets(p);
     p->add = button(p->root, "_Add Memory", G_CALLBACK(add_clicked), p);
     p->editor = box(p->root);
     p->subject = entry(box(p->editor), "S_ubject");
@@ -701,6 +728,11 @@ void memory_page_bind(GtkWidget *root, AppController *controller, gboolean activ
     if (p->reads) g_cancellable_cancel(p->reads);
     g_clear_object(&p->reads);
     clear_results(p); clear_sessions(p);
+    reset_graph(p); g_clear_pointer(&p->graph_query, json_decref);
+    p->graph_pending = FALSE;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(p->graph_type), 0);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(p->graph_scope), 0);
+    reset_entry(p->graph_tag);
     reset_entry(p->query); reset_entry(p->tag); reset_entry(p->intent); reset_entry(p->trigger); reset_entry(p->reminder);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(p->scope), 0);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(p->type), 0);
@@ -710,6 +742,7 @@ void memory_page_bind(GtkWidget *root, AppController *controller, gboolean activ
     gboolean status = allows(controller, METHOD(memory_status)),
         arm = allows(controller, METHOD(memory_intents_arm)), cancel = allows(controller, METHOD(memory_intents_cancel));
     gtk_widget_set_visible(p->status_box, status);
+    gtk_widget_set_visible(p->graph_box, allows(controller, METHOD(memory_graph_get)));
     gtk_widget_set_visible(p->browse, allows(controller, METHOD(memory_list)));
     gtk_widget_set_visible(p->search, allows(controller, METHOD(memory_search)));
     gtk_widget_set_visible(p->add, allows(controller, METHOD(memory_put)));
